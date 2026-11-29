@@ -167,6 +167,16 @@ export class SampleBankController {
   async refreshBridgeCatalog(): Promise<void> {
     if (__P5_SINGLE__) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    // Only player5-bridge (on this Mac or the booth LAN) serves /samples; a public
+    // host such as GitHub Pages would just answer 404.
+    const host = location.hostname;
+    const local =
+      host === "localhost" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local") ||
+      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (!local) return;
     try {
       const res = await fetch("/samples/index.json", { cache: "no-store" });
       if (!res.ok) return;
