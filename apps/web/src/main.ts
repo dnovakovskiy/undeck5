@@ -925,7 +925,10 @@ function dismissFirstRun(): void {
   $("first-run-hint").hidden = true;
 }
 function renderFirstRun(): void {
-  if (firstRunDone) return;
+  if (firstRunDone || app.dataset.pocket === "true") {
+    $("first-run-hint").hidden = true;
+    return;
+  }
   $("first-run-text").innerHTML = FIRST_RUN_TEXT[surfaceMode];
   $("first-run-hint").hidden = false;
 }
@@ -1021,6 +1024,8 @@ function setSurfaceMode(mode: SurfaceMode): void {
   $("mode-djs").setAttribute("aria-pressed", String(mode === "djs"));
   $("mode-rmx").setAttribute("aria-pressed", String(mode === "rmx"));
   $("mode-booth").setAttribute("aria-pressed", String(mode === "booth"));
+  $("pocket-tab-patterns").setAttribute("aria-pressed", String(mode === "traktor"));
+  $("pocket-tab-drums").setAttribute("aria-pressed", String(mode === "sequencer"));
   $("rmx-panel").hidden = mode !== "rmx" && mode !== "booth";
   $("traktor-panel").hidden = !(mode === "traktor" || (mode === "booth" && boothLeftDeck === "traktor"));
   $("djs-panel").hidden = !(mode === "djs" || (mode === "booth" && boothLeftDeck === "djs"));
@@ -1962,6 +1967,7 @@ async function togglePlay(fromExternal = false): Promise<void> {
   if (!fromExternal) clock.notifyTransport(audio.playing);
   if (audio.playing) dismissFirstRun();
   renderPlayhead();
+  void syncWakeLock();
 }
 
 playBtn.addEventListener("click", () => void togglePlay());
@@ -3540,12 +3546,93 @@ window.addEventListener("keyup", (e) => {
   howTo.notifyKeyUp(e.code);
 });
 
+// ---- Pocket: phone-friendly layout (Pattern Player + Drums, big touch targets) ----
+
+const POCKET_QUERY = "(max-width: 700px) and (pointer: coarse)";
+const pocketParam = new URLSearchParams(location.search).get("pocket");
+function pocketEligible(): boolean {
+  return pocketParam === "1" || (typeof matchMedia === "function" && matchMedia(POCKET_QUERY).matches);
+}
+function pocketWanted(): boolean {
+  if (pocketParam === "1") return true;
+  if (pocketParam === "0") return false;
+  const pref = loadString("ui-mode");
+  if (pref === "full") return false;
+  if (pref === "pocket") return true;
+  return pocketEligible();
+}
+function setPocketPage(page: 1 | 2): void {
+  app.dataset.pocketPage = String(page);
+  $("pocket-page-1").setAttribute("aria-pressed", String(page === 1));
+  $("pocket-page-2").setAttribute("aria-pressed", String(page === 2));
+}
+function applyPocket(on: boolean, persist: boolean): void {
+  app.dataset.pocket = String(on);
+  app.dataset.pocketEligible = String(pocketEligible());
+  $("pocket-return").hidden = on || !pocketEligible();
+  $("ui-mode-toggle").textContent = on ? "Switch to full desktop version" : "Switch to pocket version";
+  if (persist) saveString("ui-mode", on ? "pocket" : "full");
+  if (on) {
+    setDrawer("settings", false);
+    setSurfaceMode(surfaceMode === "sequencer" && persist ? "sequencer" : "traktor");
+  } else {
+    renderFirstRun();
+  }
+}
+$("pocket-tab-patterns").addEventListener("click", () => setSurfaceMode("traktor"));
+$("pocket-tab-drums").addEventListener("click", () => setSurfaceMode("sequencer"));
+$("pocket-page-1").addEventListener("click", () => setPocketPage(1));
+$("pocket-page-2").addEventListener("click", () => setPocketPage(2));
+$("pocket-full").addEventListener("click", () => applyPocket(false, true));
+$("pocket-return").addEventListener("click", () => applyPocket(true, true));
+$("ui-mode-toggle").addEventListener("click", () => applyPocket(app.dataset.pocket !== "true", true));
+// A light tap of haptic feedback on Android (iOS has no web vibration).
+app.addEventListener("pointerdown", (e) => {
+  if (app.dataset.pocket !== "true" || !("vibrate" in navigator)) return;
+  const t = e.target as HTMLElement | null;
+  if (t?.closest(".trk-pat-btn, .trk-build-btn, .trk-drop-btn, .step, .pocket-tab")) navigator.vibrate(8);
+});
+
+// iPhone: let Web Audio play even with the ringer / silent switch off (Safari 17+).
+try {
+  const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+  if (session) session.type = "playback";
+} catch {
+  /* older browsers */
+}
+
+// Keep the screen awake while the groove is running.
+type WakeLockHandle = { release(): Promise<void> };
+let wakeLock: WakeLockHandle | null = null;
+async function syncWakeLock(): Promise<void> {
+  const wl = (navigator as Navigator & { wakeLock?: { request(t: "screen"): Promise<WakeLockHandle> } }).wakeLock;
+  if (!wl) return;
+  try {
+    if (audio.playing && !wakeLock && document.visibilityState === "visible") {
+      wakeLock = await wl.request("screen");
+    } else if (!audio.playing && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch {
+    wakeLock = null;
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    wakeLock = null;
+    void syncWakeLock();
+  }
+});
+
 // ---- boot ----
 
 if (!SINGLE) setupPwa($<HTMLButtonElement>("install"));
 rmx.setBypassed(!powerRmx);
 audio.prepare(); // compile the core now; audio itself waits for Play
 commit({ markModified: false });
+setPocketPage(1);
+applyPocket(pocketWanted(), false);
 booting = false;
 renderPlayhead();
 renderStatus("idle");

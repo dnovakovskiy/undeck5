@@ -126,6 +126,12 @@ export function template(o: TemplateOptions): string {
       </div>
       <button id="mode-booth" type="button" class="mode-tab mode-tab-booth" data-key="⌥5" aria-pressed="false" title="Two machines side by side for a 13-inch laptop (⌥5)">Split</button>
     </nav>
+    <div class="pocket-tabs" role="group" aria-label="Pocket view">
+      <button id="pocket-tab-patterns" type="button" class="pocket-tab" aria-pressed="true">Patterns</button>
+      <button id="pocket-tab-drums" type="button" class="pocket-tab" aria-pressed="false">Drums</button>
+      <button id="pocket-full" type="button" class="pocket-full" title="Open the full desktop version with all machines">Full version ↗</button>
+    </div>
+    <button id="pocket-return" type="button" class="pocket-return" hidden title="Back to the phone-friendly pocket layout">📱 Pocket</button>
     <div class="top-actions">
       <div id="meter" class="meter top-meter" role="meter" aria-label="Output peak level" aria-valuemin="-48" aria-valuemax="0" aria-valuenow="-48" aria-valuetext="silent" data-peak-db="-inf" title="Output level">
         <div class="meter-fill" id="meter-fill"></div>
@@ -184,6 +190,11 @@ export function template(o: TemplateOptions): string {
           <input id="show-keys" type="checkbox" role="switch" />
           <span>Always show keyboard shortcuts <small>(or hold ⌘)</small></span>
         </label>
+      </section>
+      <section aria-labelledby="layout-title">
+        <h3 id="layout-title">Layout</h3>
+        <button id="ui-mode-toggle" type="button">Switch to pocket version</button>
+        <p class="hint" id="ui-mode-hint">Pocket shows Pattern Player and Drums in big touch buttons. Full shows every machine.</p>
       </section>
       <section aria-labelledby="session-title">
         <h3 id="session-title">Session</h3>
@@ -560,6 +571,10 @@ export function template(o: TemplateOptions): string {
     </div>
 
     <div class="tr-var-bar" role="region" aria-label="Bars, loop length and mixer">
+      <div class="pocket-page-group" role="group" aria-label="Which steps to show">
+        <button id="pocket-page-1" type="button" class="toggle small" aria-pressed="true">Steps 1–8</button>
+        <button id="pocket-page-2" type="button" class="toggle small" aria-pressed="false">9–16</button>
+      </div>
       <div class="tr-bank-group" role="group" aria-label="Bars A to D">
         <span class="label">Bar</span>
         <button id="var-bank-a" type="button" class="toggle small" aria-pressed="true" title="Play &amp; edit bar A">A</button>

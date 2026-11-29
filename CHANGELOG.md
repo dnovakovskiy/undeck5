@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased: Pocket (phone) layout
+
+- **Pocket mode on phones:** Phones now open a one-screen layout with two tabs. **Patterns** shows 12 big pattern pads, Kick off, Duck, the 4 hold buildups and Drop. **Drums** shows the TR grid 8 steps at a time with big squares. Play and the menu stay pinned to the bottom of the screen. Every other machine is one tap away under **Full version ↗**, and the app remembers your choice. Add `?pocket=1` or `?pocket=0` to the URL to force either layout.
+- **Phone audio fixes:**
+  - iPhones play sound even with the silent switch on (Safari 17+).
+  - The screen stays awake while the groove runs.
+  - Buttons respond without double-tap zoom.
+  - Pads give a short vibration on Android.
+
 ## v0.2.0: Renamed to `undeck5`, Hobbyist-Friendly UI v2 & Local NI / WAV Sampler
 
 > **Status:** Local prototype, now dramatically cleaner for hobbyist DJs, with your own Native Instruments / `.wav` drum samples plugged straight into the AudioWorklet engine.
