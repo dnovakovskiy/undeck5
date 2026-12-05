@@ -257,6 +257,130 @@ export class EngineHost {
     this.limGain = 1;
     this.limRel = Math.exp(-1 / (0.06 * sampleRate));
 
+    // Master Mixer Bus Routing (Drum Bus vs Euclid Bus RMX FX Send + Low-Cut HPF)
+    this.drumsRmxSend = true;
+    this.drumsLowCut = false;
+    this.hpfCoeffs = svfCoeffs(185, sampleRate, SQRT2);
+    this.drumsHpfL = new Float64Array(2);
+    this.drumsHpfR = new Float64Array(2);
+    this.euHpfL = new Float64Array(2);
+    this.euHpfR = new Float64Array(2);
+
+    // Euclid Polymetric Sequencer + 3 Built-In Stereo Club Synths + Stereo Dub Echo
+    this.euclid = {
+      enabled: false,
+      gain: 0.92,
+      lowCut: false,
+      rmxSend: true,
+      shuffleSwing: 0,
+      shuffleMicro: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      shuffleJitterMs: 0,
+      tracks: [],
+    };
+    this.nextEuclidAbsStep = -1;
+    this.euQueue = [];
+    for (let k = 0; k < 32; k++) {
+      this.euQueue.push({
+        active: false,
+        delayFrames: 0,
+        kind: "drum",
+        drumVoiceIdx: 0,
+        midi: 41,
+        c0: 48,
+        c1: 51,
+        c2: 55,
+        vel: 0.85,
+        gateFrames: 2000,
+        synth: null,
+      });
+    }
+    this.euBass = {
+      active: false,
+      phase: 0,
+      subPhase: 0,
+      freq: 55,
+      targetFreq: 55,
+      slide: true,
+      env: 0,
+      fEnv: 0,
+      gateLeft: 0,
+      vel: 0.9,
+      cutoff: 0.58,
+      reso: 0.62,
+      decay: 0.42,
+      drive: 0.65,
+      echo: 0.15,
+      svf: new Float64Array(2),
+    };
+    this.euArpPool = [];
+    for (let k = 0; k < 6; k++) {
+      this.euArpPool.push({
+        active: false,
+        phaseA: 0,
+        phaseB: 0,
+        freq: 220,
+        env: 0,
+        fEnv: 0,
+        gateLeft: 0,
+        vel: 0.8,
+        pan: 0,
+        cutoff: 0.64,
+        reso: 0.45,
+        decay: 0.42,
+        drive: 0.25,
+        echo: 0.65,
+        svfL: new Float64Array(2),
+        svfR: new Float64Array(2),
+      });
+    }
+    this.euDubPool = [];
+    for (let k = 0; k < 3; k++) {
+      this.euDubPool.push({
+        active: false,
+        p0: 0,
+        p1: 0,
+        p2: 0,
+        f0: 220,
+        f1: 261.6,
+        f2: 329.6,
+        env: 0,
+        fEnv: 0,
+        vel: 0.8,
+        cutoff: 0.46,
+        reso: 0.5,
+        decay: 0.56,
+        drive: 0.35,
+        echo: 0.82,
+        svfL: new Float64Array(2),
+        svfR: new Float64Array(2),
+      });
+    }
+    this.euDrumPool = [];
+    for (let k = 0; k < 12; k++) {
+      this.euDrumPool.push({
+        active: false,
+        voiceIdx: 0,
+        age: 0,
+        dur: 0,
+        phase1: 0,
+        phase2: 0,
+        vel: 0,
+        lp: 0,
+        bp: 0,
+        wavPos: 0,
+        wavRate: 1,
+        useWav: false,
+      });
+    }
+    this.euEchoLen = Math.max(8192, Math.ceil(sampleRate * 2.0));
+    this.euEchoL = new Float32Array(this.euEchoLen);
+    this.euEchoR = new Float32Array(this.euEchoLen);
+    this.euEchoPos = 0;
+    this.euEchoLpL = 0;
+    this.euEchoLpR = 0;
+    this.euTailFrames = 0;
+    this.euSampleOut = new Float32Array(2);
+
     post({ type: "ready", abi: api.p5_abi_version(), sampleRate });
   }
 
@@ -335,6 +459,514 @@ export class EngineHost {
       s.ageFrames++;
     }
     return sum;
+  }
+
+  applyHpf(x, st) {
+    const c = this.hpfCoeffs;
+    const v3 = x - st[1];
+    const v1 = c[0] * st[0] + c[1] * v3;
+    const v2 = st[1] + c[1] * st[0] + c[2] * v3;
+    st[0] = 2 * v1 - st[0];
+    st[1] = 2 * v2 - st[1];
+    return x - SQRT2 * v1 - v2;
+  }
+
+  enqueueEuclidEvent(delayFrames, kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth) {
+    if (delayFrames <= 0) {
+      this.fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth);
+      return;
+    }
+    let slot = null;
+    for (let k = 0; k < this.euQueue.length; k++) {
+      if (!this.euQueue[k].active) {
+        slot = this.euQueue[k];
+        break;
+      }
+    }
+    if (!slot) slot = this.euQueue[0];
+    slot.active = true;
+    slot.delayFrames = delayFrames | 0;
+    slot.kind = kind;
+    slot.drumVoiceIdx = drumVoiceIdx;
+    slot.midi = midi;
+    slot.c0 = c0;
+    slot.c1 = c1;
+    slot.c2 = c2;
+    slot.vel = vel;
+    slot.gateFrames = gateFrames;
+    slot.synth = synth;
+  }
+
+  triggerEuclidStep(absStep, beatSec) {
+    const eu = this.euclid;
+    if (!eu.enabled || !eu.tracks.length) return;
+    const sr = this.sampleRate;
+    const stepSec = Math.max(0.03, beatSec * 0.25);
+    const stepFrames = Math.round(stepSec * sr);
+    let anySolo = false;
+    for (let t = 0; t < eu.tracks.length; t++) {
+      if (eu.tracks[t].solo) {
+        anySolo = true;
+        break;
+      }
+    }
+    const swingOff = (absStep % 2 === 1 ? eu.shuffleSwing * 0.5 : 0) + (eu.shuffleMicro[absStep % 16] || 0);
+    const jitterFrac = eu.shuffleJitterMs > 0 ? this.nextNoise() * (eu.shuffleJitterMs / 1000) : 0;
+
+    for (let t = 0; t < eu.tracks.length; t++) {
+      const tr = eu.tracks[t];
+      if (!tr || tr.mute || (anySolo && !tr.solo)) continue;
+      const n = Math.max(1, tr.steps | 0);
+      let idx = absStep % n;
+      if (tr.direction === "rev") {
+        idx = n - 1 - (absStep % n);
+      } else if (tr.direction === "pingpong" && n > 1) {
+        const span = 2 * (n - 1);
+        const p = absStep % span;
+        idx = p < n ? p : span - p;
+      } else if (tr.direction === "rand") {
+        idx = Math.floor(((this.nextNoise() + 1) * 0.5) * n) % n;
+      }
+      if (!tr.hits || !tr.hits[idx]) continue;
+
+      const prob = typeof tr.chance?.[idx] === "number" ? tr.chance[idx] : 1;
+      if (prob < 0.999) {
+        const rnd = (this.nextNoise() + 1) * 0.5;
+        if (rnd > prob) continue;
+      }
+      const vel = clamp((tr.vel?.[idx] ?? 0.85) * (tr.level ?? 0.88), 0.05, 1.35);
+      const reps = clamp((tr.ratchet?.[idx] ?? 1) | 0, 1, 4);
+      const gate = clamp(tr.gate?.[idx] ?? 0.65, 0.15, 1.8);
+      const shiftSec = ((tr.shiftMs || 0) / 1000) + swingOff * stepSec + jitterFrac;
+      const baseDelay = Math.max(0, Math.round(shiftSec * sr));
+      const subFrames = Math.max(64, Math.floor(stepFrames / reps));
+      const gateFrames = Math.max(64, Math.round(subFrames * gate));
+      const midi = tr.midiNotes?.[idx] ?? 48;
+      const chord = tr.chordNotes?.[idx];
+      const c0 = chord ? chord[0] : midi;
+      const c1 = chord ? chord[1] : midi + 3;
+      const c2 = chord ? chord[2] : midi + 7;
+
+      for (let r = 0; r < reps; r++) {
+        const rVel = vel * (1 - r * 0.14);
+        this.enqueueEuclidEvent(
+          baseDelay + r * subFrames,
+          tr.kind,
+          tr.drumVoiceIdx | 0,
+          midi,
+          c0,
+          c1,
+          c2,
+          rVel,
+          gateFrames,
+          tr.synth || null,
+        );
+      }
+      this.euTailFrames = Math.max(this.euTailFrames, Math.round(sr * 3.0));
+    }
+  }
+
+  fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth) {
+    const sr = this.sampleRate;
+    if (kind === "drum") {
+      let slot = null;
+      let oldest = -1;
+      for (let k = 0; k < this.euDrumPool.length; k++) {
+        const v = this.euDrumPool[k];
+        if (!v.active) {
+          slot = v;
+          break;
+        }
+        if (v.age > oldest) {
+          oldest = v.age;
+          slot = v;
+        }
+      }
+      // Choke open hat when closed hat hits
+      if (drumVoiceIdx === 7) {
+        for (let k = 0; k < this.euDrumPool.length; k++) {
+          if (this.euDrumPool[k].active && this.euDrumPool[k].voiceIdx === 8) {
+            this.euDrumPool[k].active = false;
+          }
+        }
+      }
+      const bank = this.customSamples[drumVoiceIdx];
+      slot.active = true;
+      slot.voiceIdx = drumVoiceIdx;
+      slot.age = 0;
+      slot.phase1 = 0;
+      slot.phase2 = 0;
+      slot.vel = vel;
+      slot.lp = 0;
+      slot.bp = 0;
+      slot.wavPos = 0;
+      slot.wavRate = 1;
+      if (bank && bank.pcm && bank.pcm.length) {
+        slot.useWav = true;
+        slot.dur = Math.min(bank.pcm.length, Math.round(sr * 1.4));
+      } else {
+        slot.useWav = false;
+        const durSec =
+          drumVoiceIdx === 0 ? 0.34 : drumVoiceIdx === 7 ? 0.065 : drumVoiceIdx === 8 ? 0.3 : drumVoiceIdx === 5 ? 0.055 : 0.17;
+        slot.dur = Math.max(64, Math.round(durSec * sr));
+      }
+      return;
+    }
+
+    const hz = 440 * Math.pow(2, (midi - 69) / 12);
+    if (kind === "bass") {
+      const b = this.euBass;
+      const doSlide = b.active && b.env > 0.08 && ((synth && synth.slide) || b.gateLeft > 0);
+      b.targetFreq = hz;
+      if (!doSlide) {
+        b.freq = hz;
+        b.fEnv = 1.0;
+        b.env = Math.max(b.env, 0.95);
+      } else {
+        b.fEnv = Math.max(b.fEnv, 0.65);
+        b.env = Math.max(b.env, 0.9);
+      }
+      b.active = true;
+      b.slide = synth ? synth.slide !== false : true;
+      b.gateLeft = gateFrames;
+      b.vel = vel;
+      if (synth) {
+        b.cutoff = clamp(+synth.cutoff || 0.58, 0.05, 1);
+        b.reso = clamp(+synth.reso || 0.55, 0, 0.95);
+        b.decay = clamp(+synth.decay || 0.42, 0.08, 1);
+        b.drive = clamp(+synth.drive || 0.6, 0, 1);
+        b.echo = clamp(+synth.echo || 0.14, 0, 1);
+      }
+      return;
+    }
+
+    if (kind === "arp") {
+      let slot = null;
+      let minEnv = 1e9;
+      for (let k = 0; k < this.euArpPool.length; k++) {
+        const v = this.euArpPool[k];
+        if (!v.active) {
+          slot = v;
+          break;
+        }
+        if (v.env < minEnv) {
+          minEnv = v.env;
+          slot = v;
+        }
+      }
+      slot.active = true;
+      slot.phaseA = 0;
+      slot.phaseB = 0.23;
+      slot.freq = hz;
+      slot.env = 1.0;
+      slot.fEnv = 1.0;
+      slot.gateLeft = gateFrames;
+      slot.vel = vel;
+      slot.pan = ((midi % 7) - 3) * 0.14;
+      slot.svfL[0] = 0;
+      slot.svfL[1] = 0;
+      slot.svfR[0] = 0;
+      slot.svfR[1] = 0;
+      if (synth) {
+        slot.cutoff = clamp(+synth.cutoff || 0.64, 0.05, 1);
+        slot.reso = clamp(+synth.reso || 0.45, 0, 0.92);
+        slot.decay = clamp(+synth.decay || 0.44, 0.08, 1);
+        slot.drive = clamp(+synth.drive || 0.28, 0, 1);
+        slot.echo = clamp(+synth.echo || 0.65, 0, 1);
+      }
+      return;
+    }
+
+    if (kind === "dub") {
+      let slot = null;
+      let minEnv = 1e9;
+      for (let k = 0; k < this.euDubPool.length; k++) {
+        const v = this.euDubPool[k];
+        if (!v.active) {
+          slot = v;
+          break;
+        }
+        if (v.env < minEnv) {
+          minEnv = v.env;
+          slot = v;
+        }
+      }
+      slot.active = true;
+      slot.p0 = 0;
+      slot.p1 = 0.17;
+      slot.p2 = 0.41;
+      slot.f0 = 440 * Math.pow(2, (c0 - 69) / 12);
+      slot.f1 = 440 * Math.pow(2, (c1 - 69) / 12);
+      slot.f2 = 440 * Math.pow(2, (c2 - 69) / 12);
+      slot.env = 1.0;
+      slot.fEnv = 1.0;
+      slot.vel = vel;
+      slot.svfL[0] = 0;
+      slot.svfL[1] = 0;
+      slot.svfR[0] = 0;
+      slot.svfR[1] = 0;
+      if (synth) {
+        slot.cutoff = clamp(+synth.cutoff || 0.46, 0.05, 1);
+        slot.reso = clamp(+synth.reso || 0.5, 0, 0.9);
+        slot.decay = clamp(+synth.decay || 0.56, 0.1, 1);
+        slot.drive = clamp(+synth.drive || 0.35, 0, 1);
+        slot.echo = clamp(+synth.echo || 0.82, 0, 1);
+      }
+    }
+  }
+
+  renderEuclidSample(beatSec) {
+    const out = this.euSampleOut;
+    out[0] = 0;
+    out[1] = 0;
+    // Drain scheduled sub-events (ratchets / shuffle / shift)
+    for (let k = 0; k < this.euQueue.length; k++) {
+      const q = this.euQueue[k];
+      if (!q.active) continue;
+      if (q.delayFrames <= 0) {
+        q.active = false;
+        this.fireEuclidVoice(q.kind, q.drumVoiceIdx, q.midi, q.c0, q.c1, q.c2, q.vel, q.gateFrames, q.synth);
+      } else {
+        q.delayFrames--;
+      }
+    }
+    if (this.euTailFrames <= 0) return out;
+    this.euTailFrames--;
+
+    const sr = this.sampleRate;
+    let sumL = 0;
+    let sumR = 0;
+    let echoSendL = 0;
+    let echoSendR = 0;
+
+    // 1. Euclid Drum Pool (WAV if user loaded NI samples, else tight synthesized drums)
+    for (let k = 0; k < this.euDrumPool.length; k++) {
+      const v = this.euDrumPool[k];
+      if (!v.active) continue;
+      if (v.age >= v.dur) {
+        v.active = false;
+        continue;
+      }
+      let s = 0;
+      if (v.useWav) {
+        const bank = this.customSamples[v.voiceIdx];
+        if (!bank || !bank.pcm) {
+          v.active = false;
+          continue;
+        }
+        const i0 = v.wavPos | 0;
+        if (i0 >= bank.pcm.length - 1) {
+          v.active = false;
+          continue;
+        }
+        const frac = v.wavPos - i0;
+        s = (bank.pcm[i0] * (1 - frac) + bank.pcm[i0 + 1] * frac) * v.vel * 0.92;
+        v.wavPos += v.wavRate;
+      } else {
+        const u = v.age / v.dur;
+        const env = Math.pow(1 - u, 2.2);
+        const id = v.voiceIdx;
+        if (id === 0) {
+          // Punchy 9O9-style techno kick
+          const f = 46 + 155 * Math.exp(-u * 18);
+          v.phase1 += (TWO_PI * f) / sr;
+          const click = u < 0.02 ? (1 - u / 0.02) * this.nextNoise() * 0.25 : 0;
+          s = softClip((Math.sin(v.phase1) * 1.35 + click) * env) * v.vel * 0.78;
+        } else if (id === 1 || id === 6) {
+          // Snappy clap / snare
+          const n = this.nextNoise();
+          v.lp += 0.26 * (n - v.lp);
+          const hp = n - v.lp;
+          const burst = id === 6 && u < 0.14 ? (Math.sin(u * 90) > 0 ? 1 : 0.35) : 1;
+          v.phase1 += (TWO_PI * 195) / sr;
+          const body = id === 1 ? Math.sin(v.phase1) * Math.exp(-u * 12) * 0.45 : 0;
+          s = (hp * burst * 0.65 + body) * env * v.vel * 0.66;
+        } else if (id === 7 || id === 8) {
+          // Crisp metallic hi-hat
+          const n = this.nextNoise();
+          v.lp += 0.55 * (n - v.lp);
+          const hp = n - v.lp;
+          v.phase1 += (TWO_PI * 5240) / sr;
+          v.phase2 += (TWO_PI * 7860) / sr;
+          const metal = (v.phase1 % TWO_PI < Math.PI ? 1 : -1) * 0.25 + (v.phase2 % TWO_PI < Math.PI ? 1 : -1) * 0.25;
+          s = (hp * 0.72 + metal * 0.28) * Math.pow(1 - u, id === 7 ? 3.2 : 1.7) * v.vel * 0.48;
+        } else {
+          // Woody rim / perc
+          v.phase1 += (TWO_PI * 460) / sr;
+          v.phase2 += (TWO_PI * 1680) / sr;
+          s = (Math.sin(v.phase1) * 0.6 + Math.sin(v.phase2) * 0.4) * Math.pow(1 - u, 3.0) * v.vel * 0.58;
+        }
+      }
+      sumL += s;
+      sumR += s;
+      if (v.voiceIdx === 5 || v.voiceIdx === 6) {
+        echoSendL += s * 0.28;
+        echoSendR += s * 0.18;
+      }
+      v.age++;
+    }
+
+    // 2. Mono Acid / Sub Bass Synth
+    const b = this.euBass;
+    if (b.active) {
+      if (b.gateLeft > 0) {
+        b.gateLeft--;
+      } else {
+        b.env *= Math.exp(-1 / ((0.035 + b.decay * 0.22) * sr));
+      }
+      b.fEnv *= Math.exp(-1 / ((0.025 + b.decay * 0.26) * sr));
+      if (b.env < 1e-4 && b.gateLeft <= 0) {
+        b.active = false;
+      } else {
+        const glideCoeff = b.slide ? 0.0035 : 0.18;
+        b.freq += (b.targetFreq - b.freq) * glideCoeff;
+        b.phase += b.freq / sr;
+        if (b.phase >= 1) b.phase -= 1;
+        b.subPhase += (b.freq * 0.5) / sr;
+        if (b.subPhase >= 1) b.subPhase -= 1;
+
+        const saw = 2 * b.phase - 1;
+        const sqr = b.phase < 0.5 ? 0.6 : -0.6;
+        const sub = Math.sin(b.subPhase * TWO_PI);
+        const osc = saw * 0.62 + sqr * 0.2 + sub * 0.42;
+
+        const fc = clamp(70 * Math.pow(48, b.cutoff) + b.fEnv * (800 + b.cutoff * 3600), 65, sr * 0.42);
+        const r2 = clamp(1.38 - b.reso * 1.16, 0.18, 1.38);
+        const c = svfCoeffs(fc, sr, r2);
+        const st = b.svf;
+        const v3 = osc - st[1];
+        const v1 = c[0] * st[0] + c[1] * v3;
+        const v2 = st[1] + c[1] * st[0] + c[2] * v3;
+        st[0] = 2 * v1 - st[0];
+        st[1] = 2 * v2 - st[1];
+        const driven = softClip(v2 * (1.1 + b.drive * 2.4)) * b.env * b.vel * 0.52;
+        sumL += driven;
+        sumR += driven;
+        if (b.echo > 0.02) {
+          echoSendL += driven * b.echo * 0.45;
+          echoSendR += driven * b.echo * 0.35;
+        }
+      }
+    }
+
+    // 3. Poly Hypnotic Arp / Pluck Synth (6 voices, stereo detune)
+    for (let k = 0; k < this.euArpPool.length; k++) {
+      const v = this.euArpPool[k];
+      if (!v.active) continue;
+      if (v.gateLeft > 0) v.gateLeft--;
+      const relCoeff = Math.exp(-1 / ((0.04 + v.decay * 0.36) * sr));
+      v.env *= v.gateLeft > 0 ? 0.9994 : relCoeff;
+      v.fEnv *= Math.exp(-1 / ((0.02 + v.decay * 0.22) * sr));
+      if (v.env < 1e-4) {
+        v.active = false;
+        continue;
+      }
+      v.phaseA += (v.freq * 0.9965) / sr;
+      if (v.phaseA >= 1) v.phaseA -= 1;
+      v.phaseB += (v.freq * 1.0035) / sr;
+      if (v.phaseB >= 1) v.phaseB -= 1;
+      const sawA = 2 * v.phaseA - 1;
+      const triB = 1 - 4 * Math.abs(v.phaseB - 0.5);
+      const rawA = sawA * 0.6 + triB * 0.4;
+      const rawB = (2 * v.phaseB - 1) * 0.55 + (1 - 4 * Math.abs(v.phaseA - 0.5)) * 0.45;
+
+      const fc = clamp(180 * Math.pow(36, v.cutoff) + v.fEnv * 4200, 120, sr * 0.43);
+      const r2 = clamp(1.32 - v.reso * 1.05, 0.22, 1.32);
+      const c = svfCoeffs(fc, sr, r2);
+      const sL = v.svfL;
+      const v3L = rawA - sL[1];
+      const v1L = c[0] * sL[0] + c[1] * v3L;
+      const v2L = sL[1] + c[1] * sL[0] + c[2] * v3L;
+      sL[0] = 2 * v1L - sL[0];
+      sL[1] = 2 * v2L - sL[1];
+
+      const sR = v.svfR;
+      const v3R = rawB - sR[1];
+      const v1R = c[0] * sR[0] + c[1] * v3R;
+      const v2R = sR[1] + c[1] * sR[0] + c[2] * v3R;
+      sR[0] = 2 * v1R - sR[0];
+      sR[1] = 2 * v2R - sR[1];
+
+      const drv = 1 + v.drive * 1.4;
+      const aL = softClip(v2L * drv) * v.env * v.vel * 0.34 * (1 - v.pan * 0.5);
+      const aR = softClip(v2R * drv) * v.env * v.vel * 0.34 * (1 + v.pan * 0.5);
+      sumL += aL;
+      sumR += aR;
+      if (v.echo > 0.02) {
+        echoSendL += aL * v.echo * 0.65;
+        echoSendR += aR * v.echo * 0.55;
+      }
+    }
+
+    // 4. Poly Dub Techno Chord Stab (3-note chord voices)
+    for (let k = 0; k < this.euDubPool.length; k++) {
+      const v = this.euDubPool[k];
+      if (!v.active) continue;
+      v.env *= Math.exp(-1 / ((0.08 + v.decay * 0.42) * sr));
+      v.fEnv *= Math.exp(-1 / ((0.03 + v.decay * 0.24) * sr));
+      if (v.env < 1e-4) {
+        v.active = false;
+        continue;
+      }
+      v.p0 += v.f0 / sr;
+      if (v.p0 >= 1) v.p0 -= 1;
+      v.p1 += (v.f1 * 1.003) / sr;
+      if (v.p1 >= 1) v.p1 -= 1;
+      v.p2 += (v.f2 * 0.997) / sr;
+      if (v.p2 >= 1) v.p2 -= 1;
+
+      const chL = ((2 * v.p0 - 1) + (2 * v.p1 - 1) * 0.85 + (v.p2 < 0.38 ? 0.8 : -0.8)) * 0.34;
+      const chR = ((v.p0 < 0.42 ? 0.85 : -0.85) + (2 * v.p1 - 1) * 0.8 + (2 * v.p2 - 1) * 0.9) * 0.34;
+      const fc = clamp(160 * Math.pow(24, v.cutoff) + v.fEnv * 2600, 140, sr * 0.4);
+      const r2 = clamp(1.2 - v.reso * 0.92, 0.24, 1.2);
+      const c = svfCoeffs(fc, sr, r2);
+
+      const sL = v.svfL;
+      const v3L = chL - sL[1];
+      const v1L = c[0] * sL[0] + c[1] * v3L;
+      const v2L = sL[1] + c[1] * sL[0] + c[2] * v3L;
+      sL[0] = 2 * v1L - sL[0];
+      sL[1] = 2 * v2L - sL[1];
+
+      const sR = v.svfR;
+      const v3R = chR - sR[1];
+      const v1R = c[0] * sR[0] + c[1] * v3R;
+      const v2R = sR[1] + c[1] * sR[0] + c[2] * v3R;
+      sR[0] = 2 * v1R - sR[0];
+      sR[1] = 2 * v2R - sR[1];
+
+      const dL = softClip((v2L * 0.72 + v1L * 0.45) * (1 + v.drive * 1.5)) * v.env * v.vel * 0.42;
+      const dR = softClip((v2R * 0.72 + v1R * 0.45) * (1 + v.drive * 1.5)) * v.env * v.vel * 0.42;
+      sumL += dL;
+      sumR += dR;
+      if (v.echo > 0.02) {
+        echoSendL += dL * v.echo * 0.88;
+        echoSendR += dR * v.echo * 0.72;
+      }
+    }
+
+    // 5. Tempo-synced Stereo Ping-Pong Tape Dub Echo (dotted 8th L / 8th R)
+    const tapL = clamp(Math.round(beatSec * 0.75 * sr), 64, this.euEchoLen - 4);
+    const tapR = clamp(Math.round(beatSec * 0.5 * sr), 64, this.euEchoLen - 4);
+    const rdL = (this.euEchoPos - tapL + this.euEchoLen) % this.euEchoLen;
+    const rdR = (this.euEchoPos - tapR + this.euEchoLen) % this.euEchoLen;
+    const delL = this.euEchoL[rdL];
+    const delR = this.euEchoR[rdR];
+    this.euEchoLpL += 0.24 * (delL - this.euEchoLpL);
+    this.euEchoLpR += 0.24 * (delR - this.euEchoLpR);
+    this.euEchoL[this.euEchoPos] = softClip(echoSendL + this.euEchoLpR * 0.54);
+    this.euEchoR[this.euEchoPos] = softClip(echoSendR + this.euEchoLpL * 0.5);
+    this.euEchoPos = this.euEchoPos + 1 >= this.euEchoLen ? 0 : this.euEchoPos + 1;
+
+    let euL = (sumL + this.euEchoLpL * 0.58) * this.euclid.gain;
+    let euR = (sumR + this.euEchoLpR * 0.58) * this.euclid.gain;
+    if (this.euclid.lowCut) {
+      euL = this.applyHpf(euL, this.euHpfL);
+      euR = this.applyHpf(euR, this.euHpfR);
+    }
+    out[0] = euL;
+    out[1] = euR;
+    return out;
   }
 
   triggerSampleStep(absStep) {
@@ -624,6 +1256,9 @@ export class EngineHost {
       case "stop":
         api.p5_engine_stop(e);
         this.nextSampleAbsStep = -1;
+        this.nextEuclidAbsStep = -1;
+        for (let k = 0; k < this.euQueue.length; k++) this.euQueue[k].active = false;
+        this.euBass.gateLeft = 0;
         break;
       case "clock-mode":
         api.p5_engine_set_clock_mode(e, msg.mode | 0);
@@ -780,6 +1415,49 @@ export class EngineHost {
       }
       case "vfx-level":
         this.vfxLevel = clamp(+msg.level || 0, 0, 1);
+        break;
+      case "euclid-state": {
+        const s = msg.state;
+        if (s && typeof s === "object") {
+          this.euclid.enabled = !!s.enabled;
+          this.euclid.gain = clamp(typeof s.gain === "number" ? s.gain : 0.92, 0, 1.5);
+          this.euclid.lowCut = !!s.lowCut;
+          this.euclid.rmxSend = s.rmxSend !== false;
+          this.euclid.shuffleSwing = clamp(+s.shuffleSwing || 0, 0, 0.45);
+          if (Array.isArray(s.shuffleMicro) && s.shuffleMicro.length >= 16) {
+            this.euclid.shuffleMicro = s.shuffleMicro;
+          }
+          this.euclid.shuffleJitterMs = clamp(+s.shuffleJitterMs || 0, 0, 6);
+          this.euclid.tracks = Array.isArray(s.tracks) ? s.tracks : [];
+          if (!this.euclid.enabled) {
+            for (let k = 0; k < this.euQueue.length; k++) this.euQueue[k].active = false;
+            this.euBass.gateLeft = 0;
+          }
+        }
+        break;
+      }
+      case "euclid-audition": {
+        const p = msg.payload;
+        if (p && typeof p === "object") {
+          const sr = this.sampleRate;
+          this.fireEuclidVoice(
+            String(p.kind || "bass"),
+            +p.drumVoiceIdx || 0,
+            +p.midi || 48,
+            Array.isArray(p.chord) ? +p.chord[0] || 48 : 48,
+            Array.isArray(p.chord) ? +p.chord[1] || 51 : 51,
+            Array.isArray(p.chord) ? +p.chord[2] || 55 : 55,
+            clamp(+p.vel || 0.9, 0.1, 1.2),
+            Math.round(sr * 0.22),
+            p.synth || null,
+          );
+          this.euTailFrames = Math.max(this.euTailFrames, Math.round(sr * 2.5));
+        }
+        break;
+      }
+      case "mixer-routing":
+        this.drumsRmxSend = msg.drumsRmxSend !== false;
+        this.drumsLowCut = !!msg.drumsLowCut;
         break;
       case "ext-gain":
         this.extGain = clamp(+msg.gain || 0, 0, 2);
@@ -1211,6 +1889,22 @@ export class EngineHost {
           this.triggerSampleStep(this.nextSampleAbsStep);
           this.nextSampleAbsStep++;
         }
+
+        // 2c. Sample-accurate polymetric trigger for Euclid (drums + 3 built-in synths)
+        if (this.euclid.enabled) {
+          if (this.nextEuclidAbsStep < 0) {
+            this.nextEuclidAbsStep = Math.ceil(Math.max(0, curBeat * 4 - 1e-6));
+          } else if (curBeat * 4 < this.nextEuclidAbsStep - 8) {
+            this.nextEuclidAbsStep = Math.ceil(Math.max(0, curBeat * 4 - 1e-6));
+          }
+          let eGuard = 0;
+          while (curBeat * 4 >= this.nextEuclidAbsStep - 1e-6 && eGuard++ < 4) {
+            this.triggerEuclidStep(this.nextEuclidAbsStep, beatSec);
+            this.nextEuclidAbsStep++;
+          }
+        } else {
+          this.nextEuclidAbsStep = -1;
+        }
       }
 
       // 3. Dry mix + X-Pad voices + Custom WAV Sample Pool + Sync Click + External Input
@@ -1303,6 +1997,32 @@ export class EngineHost {
         const acidSample = softClip((fv1 * 1.9 + fv2 * 0.6) * 2.1) * 0.78 * vLvl;
         sigL += acidSample;
         sigR += acidSample * 0.94;
+      }
+
+      // 4b. Master Mixer Bus Low-Cut & Pre/Post-RMX Send Split (Drum Bus + Euclid Bus)
+      if (this.drumsLowCut) {
+        sigL = this.applyHpf(sigL, this.drumsHpfL);
+        sigR = this.applyHpf(sigR, this.drumsHpfR);
+      }
+      const euPair = this.renderEuclidSample(beatSec);
+      const euL = euPair[0];
+      const euR = euPair[1];
+      let dryBypassL = 0;
+      let dryBypassR = 0;
+      if (!this.drumsRmxSend) {
+        dryBypassL += sigL;
+        dryBypassR += sigR;
+        sigL = 0;
+        sigR = 0;
+      }
+      if (euL !== 0 || euR !== 0) {
+        if (this.euclid.rmxSend) {
+          sigL += euL;
+          sigR += euR;
+        } else {
+          dryBypassL += euL;
+          dryBypassR += euR;
+        }
       }
 
       // 5. 24 dB/oct Linkwitz-Riley 3-Band Isolator + 4 Rhythmic Modes
@@ -1583,6 +2303,12 @@ export class EngineHost {
           sigL = this.relEchoLpL * 0.92;
           sigR = this.relEchoLpR * 0.92;
         }
+      }
+
+      // Re-sum any Master Mixer channels bypassing RMX FX before Safety Limiter
+      if (dryBypassL !== 0 || dryBypassR !== 0) {
+        sigL += dryBypassL;
+        sigR += dryBypassR;
       }
 
       // 8. Post-RMX Stereo Safety Limiter (-0.3 dBFS ceiling = 0.966)

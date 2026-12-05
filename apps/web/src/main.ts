@@ -51,6 +51,8 @@ import { HowToExplainer } from "./ui/how-to";
 import { formatDb, Meter } from "./ui/meter";
 import { RmxPanel } from "./ui/rmx-panel";
 import { SampleBankController } from "./ui/sample-bank";
+import { EuclidPanelController } from "./ui/euclid-panel";
+import { defaultEuclidState, defaultMasterMixer, type EuclidState, type MasterDeckChannel, type MasterMixerState } from "./euclid";
 import { template } from "./ui/template";
 import {
   defaultTraktorSpec,
@@ -81,8 +83,11 @@ interface SavedSession {
   voiceFxLevel: number;
   powerTr: boolean;
   powerTraktor?: boolean;
+  powerEuclid?: boolean;
   powerDjs: boolean;
   powerRmx: boolean;
+  euclidState?: EuclidState;
+  masterMixer?: MasterMixerState;
   manualDeckMix: boolean;
 }
 
@@ -99,6 +104,7 @@ interface HistoryEntry {
   voiceFxLevel?: number;
   powerTr?: boolean;
   powerTraktor?: boolean;
+  powerEuclid?: boolean;
   powerDjs?: boolean;
   powerRmx?: boolean;
   manualDeckMix?: boolean;
@@ -230,8 +236,20 @@ let followBars = false;
 let mixerOpen = false;
 let powerTr = startup.pTr;
 let powerTraktor = startup.pTrk;
+let powerEuclid = false;
 let powerDjs = startup.pDjs;
 let powerRmx = startup.pRmx;
+let masterMixer: MasterMixerState = defaultMasterMixer();
+let savedEuclidInit: EuclidState | null = null;
+try {
+  const rawSaved = loadString("saved-session");
+  if (rawSaved) {
+    const p = JSON.parse(rawSaved) as Partial<SavedSession>;
+    if (typeof p.powerEuclid === "boolean") powerEuclid = p.powerEuclid;
+    if (p.euclidState && Array.isArray(p.euclidState.tracks)) savedEuclidInit = p.euclidState;
+    if (p.masterMixer && p.masterMixer.tr && p.masterMixer.euclid) masterMixer = p.masterMixer;
+  }
+} catch { /* ignore */ }
 let manualDeckMix = startup.manualMix;
 let hasSavedSession = startup.saved;
 let isDirty = false;
@@ -305,10 +323,12 @@ const saveBtn = $<HTMLButtonElement>("save-btn");
 const resetBtn = $<HTMLButtonElement>("reset-btn");
 const powerTrBtn = $<HTMLButtonElement>("power-tr");
 const powerTrkBtn = $<HTMLButtonElement>("power-traktor");
+const powerEuBtn = $<HTMLButtonElement>("power-euclid");
 const powerDjsBtn = $<HTMLButtonElement>("power-djs");
 const powerRmxBtn = $<HTMLButtonElement>("power-rmx");
 const panelPowerTrBtn = $<HTMLButtonElement>("panel-power-tr");
 const panelPowerTrkBtn = $<HTMLButtonElement>("panel-power-traktor");
+const panelPowerEuBtn = $<HTMLButtonElement>("panel-power-euclid");
 const panelPowerDjsBtn = $<HTMLButtonElement>("panel-power-djs");
 const panelPowerRmxBtn = $<HTMLButtonElement>("panel-power-rmx");
 const gain = $<HTMLInputElement>("gain");
@@ -379,28 +399,36 @@ const audio = new AudioEngine({
   onStatus: (status) => onEngineStatus(status),
 });
 
-type SurfaceMode = "sequencer" | "traktor" | "djs" | "rmx" | "booth";
-type MachineId = "tr" | "traktor" | "djs" | "rmx";
+type SurfaceMode = "sequencer" | "traktor" | "euclid" | "djs" | "rmx" | "booth";
+type MachineId = "tr" | "traktor" | "euclid" | "djs" | "rmx";
 
 const MACHINE_LABELS: Readonly<Record<MachineId, string>> = {
   tr: "TR DRUMS",
   traktor: "PATTERN PLAYER",
+  euclid: "EUCLID",
   djs: "DJS-1000",
   rmx: "RMX-1000",
 };
 
 let surfaceMode: SurfaceMode = "sequencer";
-let boothLeftDeck: "sequencer" | "traktor" | "djs" = "sequencer";
+let boothLeftDeck: "sequencer" | "traktor" | "euclid" | "djs" = "sequencer";
 let boothHotkeyFocus: "left" | "rmx" = "left";
 app.dataset.surface = surfaceMode;
 app.dataset.boothDeck = boothLeftDeck;
 
-function leftDeckMachine(): "tr" | "traktor" | "djs" {
-  return boothLeftDeck === "traktor" ? "traktor" : boothLeftDeck === "djs" ? "djs" : "tr";
+function leftDeckMachine(): "tr" | "traktor" | "euclid" | "djs" {
+  return boothLeftDeck === "traktor"
+    ? "traktor"
+    : boothLeftDeck === "euclid"
+      ? "euclid"
+      : boothLeftDeck === "djs"
+        ? "djs"
+        : "tr";
 }
 
 function viewedMachine(): MachineId {
   if (surfaceMode === "traktor") return "traktor";
+  if (surfaceMode === "euclid") return "euclid";
   if (surfaceMode === "djs") return "djs";
   if (surfaceMode === "rmx") return "rmx";
   if (surfaceMode === "booth") return boothHotkeyFocus === "rmx" ? "rmx" : leftDeckMachine();
@@ -410,8 +438,17 @@ function viewedMachine(): MachineId {
 function isMachineActive(m: MachineId): boolean {
   if (m === "tr") return powerTr;
   if (m === "traktor") return powerTraktor;
+  if (m === "euclid") return powerEuclid;
   if (m === "djs") return powerDjs;
   return powerRmx;
+}
+
+function isEuclidFocused(): boolean {
+  return surfaceMode === "euclid" || (surfaceMode === "booth" && boothLeftDeck === "euclid");
+}
+
+function howToMode(m: SurfaceMode): "sequencer" | "traktor" | "djs" | "rmx" | "booth" {
+  return m === "euclid" ? "sequencer" : m;
 }
 
 /**
@@ -831,12 +868,135 @@ function renderSampleButtons(): void {
 
 // ---- drawers (Settings, Clock & sync, Share, Feel), keyboard-hint overlay & first-run tip ----
 
-type DrawerId = "settings" | "clock" | "share";
+type DrawerId = "settings" | "clock" | "share" | "mixer";
 const DRAWERS: Readonly<Record<DrawerId, { panel: string; trigger: string }>> = {
   settings: { panel: "settings-drawer", trigger: "settings-btn" },
   clock: { panel: "clock", trigger: "sync-pill" },
   share: { panel: "share-panel", trigger: "share" },
+  mixer: { panel: "master-mixer-drawer", trigger: "master-mixer-btn" },
 };
+
+const euclid = new EuclidPanelController($("euclid-panel"), savedEuclidInit ?? defaultEuclidState(), {
+  onStateChange: () => {
+    if (!booting) {
+      isDirty = true;
+      justSavedFlash = false;
+      renderSessionButtons();
+    }
+    pushEuclidToEngine();
+  },
+  onPresetBpm: (bpm) => {
+    if (!clock.following) setBpm(bpm, "euclid-preset");
+  },
+  onAudition: (payload) => {
+    void audio.auditionEuclid(payload).catch(() => {});
+  },
+  onSay: (msg) => say(msg),
+});
+
+$("eu-export-midi").addEventListener("click", () => euclid.exportMidi(spec.bpm));
+
+type MixDeckId = keyof MasterMixerState;
+const MIX_DECKS: readonly MixDeckId[] = ["tr", "traktor", "euclid", "djs"];
+
+function isDeckAudibleInMix(id: MixDeckId): boolean {
+  const powered = id === "tr" ? powerTr : id === "traktor" ? powerTraktor : id === "euclid" ? powerEuclid : powerDjs;
+  if (!powered) return false;
+  const ch = masterMixer[id];
+  if (ch.mute) return false;
+  const anySolo = MIX_DECKS.some((d) => {
+    const p = d === "tr" ? powerTr : d === "traktor" ? powerTraktor : d === "euclid" ? powerEuclid : powerDjs;
+    return p && masterMixer[d].solo;
+  });
+  return !anySolo || ch.solo;
+}
+
+function pushEuclidToEngine(): void {
+  const audible = isDeckAudibleInMix("euclid");
+  const ch = masterMixer.euclid;
+  audio.setEuclidState(
+    euclid.buildHostPayload({
+      enabled: audible,
+      gain: ch.level,
+      lowCut: ch.lowCut,
+      rmxSend: ch.rmxSend,
+    }),
+  );
+}
+
+function pushMasterMixerRouting(): void {
+  const activeDrums = (["tr", "traktor", "djs"] as const).filter((id) => isDeckAudibleInMix(id));
+  const drumsRmxSend = activeDrums.length === 0 || activeDrums.some((id) => masterMixer[id].rmxSend);
+  const drumsLowCut = activeDrums.length > 0 && activeDrums.every((id) => masterMixer[id].lowCut);
+  audio.setMixerRouting(drumsRmxSend, drumsLowCut);
+  pushEuclidToEngine();
+}
+
+function renderMasterMixer(): void {
+  const activeCount = MIX_DECKS.filter((id) => isDeckAudibleInMix(id)).length;
+  const lbl = $("master-mixer-label");
+  lbl.textContent = activeCount > 1 ? `Mix · ${activeCount} live` : "Mix";
+  $("master-mixer-btn").dataset.multi = String(activeCount > 1);
+  for (const id of MIX_DECKS) {
+    const ch: MasterDeckChannel = masterMixer[id];
+    const powered = id === "tr" ? powerTr : id === "traktor" ? powerTraktor : id === "euclid" ? powerEuclid : powerDjs;
+    const strip = app.querySelector<HTMLElement>(`.mm-strip[data-mm-deck="${id}"]`);
+    if (!strip) continue;
+    strip.dataset.powered = String(powered);
+    strip.dataset.audible = String(isDeckAudibleInMix(id));
+    strip.querySelector<HTMLButtonElement>(`[data-mm-power="${id}"]`)?.setAttribute("aria-pressed", String(powered));
+    const fader = strip.querySelector<HTMLInputElement>(`[data-mm-level="${id}"]`);
+    if (fader && document.activeElement !== fader) fader.value = String(ch.level);
+    const out = strip.querySelector<HTMLElement>(`[data-mm-lvl-out="${id}"]`);
+    if (out) out.textContent = `${Math.round(ch.level * 100)}%`;
+    strip.querySelector<HTMLButtonElement>(`[data-mm-lowcut="${id}"]`)?.setAttribute("aria-pressed", String(ch.lowCut));
+    strip.querySelector<HTMLButtonElement>(`[data-mm-rmx="${id}"]`)?.setAttribute("aria-pressed", String(ch.rmxSend));
+    strip.querySelector<HTMLButtonElement>(`[data-mm-solo="${id}"]`)?.setAttribute("aria-pressed", String(ch.solo));
+    strip.querySelector<HTMLButtonElement>(`[data-mm-mute="${id}"]`)?.setAttribute("aria-pressed", String(ch.mute));
+  }
+}
+
+for (const id of MIX_DECKS) {
+  app.querySelector(`[data-mm-power="${id}"]`)?.addEventListener("click", () => {
+    toggleMachineActive(id);
+  });
+  app.querySelector<HTMLInputElement>(`[data-mm-level="${id}"]`)?.addEventListener("input", (e) => {
+    masterMixer[id].level = parseFloat((e.currentTarget as HTMLInputElement).value);
+    renderMasterMixer();
+    pushEnginePattern();
+    pushMasterMixerRouting();
+  });
+  app.querySelector(`[data-mm-lowcut="${id}"]`)?.addEventListener("click", () => {
+    masterMixer[id].lowCut = !masterMixer[id].lowCut;
+    renderMasterMixer();
+    pushEnginePattern();
+    pushMasterMixerRouting();
+  });
+  app.querySelector(`[data-mm-rmx="${id}"]`)?.addEventListener("click", () => {
+    masterMixer[id].rmxSend = !masterMixer[id].rmxSend;
+    renderMasterMixer();
+    pushMasterMixerRouting();
+  });
+  app.querySelector(`[data-mm-solo="${id}"]`)?.addEventListener("click", () => {
+    masterMixer[id].solo = !masterMixer[id].solo;
+    renderMasterMixer();
+    pushEnginePattern();
+    pushMasterMixerRouting();
+  });
+  app.querySelector(`[data-mm-mute="${id}"]`)?.addEventListener("click", () => {
+    masterMixer[id].mute = !masterMixer[id].mute;
+    renderMasterMixer();
+    pushEnginePattern();
+    pushMasterMixerRouting();
+  });
+}
+$("mm-reset").addEventListener("click", () => {
+  masterMixer = defaultMasterMixer();
+  renderMasterMixer();
+  pushEnginePattern();
+  pushMasterMixerRouting();
+  say("Reset Master mixer levels, low cuts and RMX FX sends.");
+});
 
 function setDrawer(id: DrawerId, open: boolean): void {
   const d = DRAWERS[id];
@@ -853,6 +1013,8 @@ $("settings-close").addEventListener("click", () => setDrawer("settings", false)
 $("sync-pill").addEventListener("click", () => setDrawer("clock", !isDrawerOpen("clock")));
 $("clock-close").addEventListener("click", () => setDrawer("clock", false));
 $("share-close").addEventListener("click", () => setDrawer("share", false));
+$("master-mixer-btn").addEventListener("click", () => setDrawer("mixer", !isDrawerOpen("mixer")));
+$("mm-close").addEventListener("click", () => setDrawer("mixer", false));
 $("feel-btn").addEventListener("click", () => {
   const open = !$("feel-drawer").classList.contains("open");
   $("feel-drawer").classList.toggle("open", open);
@@ -913,6 +1075,7 @@ renderShowKeys();
 const FIRST_RUN_TEXT: Readonly<Record<SurfaceMode, string>> = {
   sequencer: "New here? Click squares to add drum hits · <kbd>Space</kbd> plays · hold <kbd>⌘</kbd> to see shortcuts · <kbd>?</kbd> for a 30-second guide",
   traktor: "Tap a pattern to layer it over the DJ's track · hold a buildup through the breakdown, let go on the 1 · <kbd>?</kbd> for a 30-second guide",
+  euclid: "Tweak Steps, Pulses & Rotate for polymetric drums and in-key melodies · click any track to draw its bottom lane · hit 🎲 Mutate for fresh hooks",
   djs: "Hit the 16 pads with your mouse or the left side of your keyboard · scenes switch whole patterns · <kbd>?</kbd> for a 30-second guide",
   rmx: "Kill the lows, mids or highs with the three big buttons · hold the lever to drop · <kbd>?</kbd> for a 30-second guide",
   booth: "Left: your drum machine · right: the effects · <kbd>⌥~</kbd> moves the keyboard between them",
@@ -947,11 +1110,13 @@ function flashButtonEl(el: HTMLElement | null): void {
 function renderMachinePowerControls(): void {
   powerTrBtn.setAttribute("aria-pressed", String(powerTr));
   powerTrkBtn.setAttribute("aria-pressed", String(powerTraktor));
+  powerEuBtn.setAttribute("aria-pressed", String(powerEuclid));
   powerDjsBtn.setAttribute("aria-pressed", String(powerDjs));
   powerRmxBtn.setAttribute("aria-pressed", String(powerRmx));
 
   $("power-tr-state").textContent = powerTr ? "ACTIVE" : "PASSIVE";
   $("power-trk-state").textContent = powerTraktor ? "ACTIVE" : "PASSIVE";
+  $("power-eu-state").textContent = powerEuclid ? "ACTIVE" : "PASSIVE";
   $("power-djs-state").textContent = powerDjs ? "ACTIVE" : "PASSIVE";
   $("power-rmx-state").textContent = powerRmx ? "ACTIVE" : "PASSIVE";
 
@@ -962,6 +1127,10 @@ function renderMachinePowerControls(): void {
   panelPowerTrkBtn.setAttribute("aria-pressed", String(powerTraktor));
   $("panel-power-trk-label").textContent = powerTraktor ? "On" : "Pattern Player is off — click to turn on";
   traktor.setPowered(powerTraktor);
+
+  panelPowerEuBtn.setAttribute("aria-pressed", String(powerEuclid));
+  $("panel-power-eu-label").textContent = powerEuclid ? "On" : "Euclid is off — click to turn on";
+  $("euclid-panel").dataset.machineOff = String(!powerEuclid);
 
   panelPowerDjsBtn.setAttribute("aria-pressed", String(powerDjs));
   $("panel-power-djs-label").textContent = powerDjs ? "On" : "DJS-1000 is off — click to turn on";
@@ -990,13 +1159,16 @@ function renderMachinePowerControls(): void {
   $("booth-focus-rmx").setAttribute("aria-pressed", String(hkTarget === "rmx"));
   $("grid-panel").dataset.kbFocused = String(hkTarget === "tr");
   $("traktor-panel").dataset.kbFocused = String(hkTarget === "traktor");
+  $("euclid-panel").dataset.kbFocused = String(hkTarget === "euclid");
   $("djs-panel").dataset.kbFocused = String(hkTarget === "djs");
   $("rmx-panel").dataset.kbFocused = String(hkTarget === "rmx");
 
   app.dataset.powerTr = String(powerTr);
   app.dataset.powerTraktor = String(powerTraktor);
+  app.dataset.powerEuclid = String(powerEuclid);
   app.dataset.powerDjs = String(powerDjs);
   app.dataset.powerRmx = String(powerRmx);
+  renderMasterMixer();
 }
 
 function renderSessionButtons(): void {
@@ -1021,6 +1193,7 @@ function setSurfaceMode(mode: SurfaceMode): void {
   app.dataset.boothDeck = boothLeftDeck;
   $("mode-seq").setAttribute("aria-pressed", String(mode === "sequencer"));
   $("mode-traktor").setAttribute("aria-pressed", String(mode === "traktor"));
+  $("mode-euclid").setAttribute("aria-pressed", String(mode === "euclid"));
   $("mode-djs").setAttribute("aria-pressed", String(mode === "djs"));
   $("mode-rmx").setAttribute("aria-pressed", String(mode === "rmx"));
   $("mode-booth").setAttribute("aria-pressed", String(mode === "booth"));
@@ -1028,13 +1201,18 @@ function setSurfaceMode(mode: SurfaceMode): void {
   $("pocket-tab-drums").setAttribute("aria-pressed", String(mode === "sequencer"));
   $("rmx-panel").hidden = mode !== "rmx" && mode !== "booth";
   $("traktor-panel").hidden = !(mode === "traktor" || (mode === "booth" && boothLeftDeck === "traktor"));
+  $("euclid-panel").hidden = !(mode === "euclid" || (mode === "booth" && boothLeftDeck === "euclid"));
   $("djs-panel").hidden = !(mode === "djs" || (mode === "booth" && boothLeftDeck === "djs"));
   const trVisible = mode === "sequencer" || (mode === "booth" && boothLeftDeck === "sequencer");
   $("grid-panel").hidden = !trVisible;
   flamModeBtn.hidden = !trVisible;
   presetSelect.hidden = !trVisible;
   kitSelect.hidden = !trVisible;
-  $("voice-panel").hidden = mode === "rmx" || mode === "traktor" || (mode === "booth" && boothLeftDeck === "traktor");
+  $("voice-panel").hidden =
+    mode === "rmx" ||
+    mode === "traktor" ||
+    mode === "euclid" ||
+    (mode === "booth" && (boothLeftDeck === "traktor" || boothLeftDeck === "euclid"));
   if (mode !== "booth") {
     $("share-panel").classList.remove("open-in-booth");
     boothHotkeyFocus = "left";
@@ -1042,6 +1220,7 @@ function setSurfaceMode(mode: SurfaceMode): void {
   const DEVBAR_TITLES: Readonly<Record<SurfaceMode, string>> = {
     sequencer: "TR Drums",
     traktor: "Pattern Player",
+    euclid: "Euclid",
     djs: "DJS-1000",
     rmx: "RMX FX",
     booth: "Split",
@@ -1052,24 +1231,35 @@ function setSurfaceMode(mode: SurfaceMode): void {
   // Auto-solo the active drum deck unless the user manually toggled machine switches to mix/mute them
   if (!manualDeckMix) {
     if (mode === "traktor" || (mode === "booth" && boothLeftDeck === "traktor")) {
-      if (powerTr || powerDjs || !powerTraktor) {
+      if (powerTr || powerDjs || powerEuclid || !powerTraktor) {
         powerTraktor = true;
         powerTr = false;
+        powerDjs = false;
+        powerEuclid = false;
+        pushEnginePattern();
+      }
+    } else if (mode === "euclid" || (mode === "booth" && boothLeftDeck === "euclid")) {
+      if (powerTr || powerTraktor || powerDjs || !powerEuclid) {
+        powerEuclid = true;
+        powerTr = false;
+        powerTraktor = false;
         powerDjs = false;
         pushEnginePattern();
       }
     } else if (mode === "djs" || (mode === "booth" && boothLeftDeck === "djs")) {
-      if (powerTr || powerTraktor || !powerDjs) {
+      if (powerTr || powerTraktor || powerEuclid || !powerDjs) {
         powerDjs = true;
         powerTr = false;
         powerTraktor = false;
+        powerEuclid = false;
         pushEnginePattern();
       }
     } else if (mode === "sequencer" || (mode === "booth" && boothLeftDeck === "sequencer")) {
-      if (!powerTr || powerDjs || powerTraktor) {
+      if (!powerTr || powerDjs || powerTraktor || powerEuclid) {
         powerTr = true;
         powerTraktor = false;
         powerDjs = false;
+        powerEuclid = false;
         pushEnginePattern();
       }
     }
@@ -1077,9 +1267,10 @@ function setSurfaceMode(mode: SurfaceMode): void {
   renderMachinePowerControls();
   renderVoicePanel();
   renderTransportFeel();
-  howTo.setGuideMode(mode, boothLeftDeck);
+  howTo.setGuideMode(howToMode(mode), boothLeftDeck === "euclid" ? "sequencer" : boothLeftDeck);
   djs.render();
   traktor.render();
+  if (!$("euclid-panel").hidden) euclid.render();
 }
 
 const blurOnPointerClick = (fn: () => void) => (e: MouseEvent) => {
@@ -1091,6 +1282,7 @@ const blurOnPointerClick = (fn: () => void) => (e: MouseEvent) => {
 
 $("mode-seq").addEventListener("click", blurOnPointerClick(() => setSurfaceMode("sequencer")));
 $("mode-traktor").addEventListener("click", blurOnPointerClick(() => setSurfaceMode("traktor")));
+$("mode-euclid").addEventListener("click", blurOnPointerClick(() => setSurfaceMode("euclid")));
 $("mode-djs").addEventListener("click", blurOnPointerClick(() => setSurfaceMode("djs")));
 $("mode-rmx").addEventListener("click", blurOnPointerClick(() => setSurfaceMode("rmx")));
 $("mode-booth").addEventListener("click", blurOnPointerClick(() => setSurfaceMode("booth")));
@@ -1100,6 +1292,16 @@ $("booth-swap-trk").addEventListener("click", blurOnPointerClick(() => {
   setSurfaceMode("booth");
 }));
 $("booth-swap-tr-from-trk").addEventListener("click", blurOnPointerClick(() => {
+  boothLeftDeck = "sequencer";
+  boothHotkeyFocus = "left";
+  setSurfaceMode("booth");
+}));
+$("booth-swap-euclid").addEventListener("click", blurOnPointerClick(() => {
+  boothLeftDeck = "euclid";
+  boothHotkeyFocus = "left";
+  setSurfaceMode("booth");
+}));
+$("booth-swap-tr-from-eu").addEventListener("click", blurOnPointerClick(() => {
   boothLeftDeck = "sequencer";
   boothHotkeyFocus = "left";
   setSurfaceMode("booth");
@@ -1124,7 +1326,7 @@ $("rmx-panel").addEventListener("pointerdown", () => {
     renderMachinePowerControls();
   }
 });
-for (const leftId of ["grid-panel", "traktor-panel", "djs-panel"] as const) {
+for (const leftId of ["grid-panel", "traktor-panel", "euclid-panel", "djs-panel"] as const) {
   $(leftId).addEventListener("pointerdown", () => {
     if (surfaceMode === "booth" && boothHotkeyFocus !== "left") {
       boothHotkeyFocus = "left";
@@ -1147,6 +1349,13 @@ function toggleTraktorPower(): void {
   commit();
 }
 
+function toggleEuclidPower(): void {
+  checkpoint("power-euclid");
+  powerEuclid = !powerEuclid;
+  manualDeckMix = true;
+  commit();
+}
+
 function toggleDjsPower(): void {
   checkpoint("power-djs");
   powerDjs = !powerDjs;
@@ -1164,6 +1373,7 @@ function toggleRmxPower(): void {
 function toggleMachineActive(m: MachineId): boolean {
   if (m === "tr") toggleTrPower();
   else if (m === "traktor") toggleTraktorPower();
+  else if (m === "euclid") toggleEuclidPower();
   else if (m === "djs") toggleDjsPower();
   else toggleRmxPower();
   return isMachineActive(m);
@@ -1177,6 +1387,7 @@ function soloMachineActive(m: MachineId): void {
   } else {
     powerTr = m === "tr";
     powerTraktor = m === "traktor";
+    powerEuclid = m === "euclid";
     powerDjs = m === "djs";
     manualDeckMix = true;
   }
@@ -1187,6 +1398,8 @@ powerTrBtn.addEventListener("click", blurOnPointerClick(toggleTrPower));
 panelPowerTrBtn.addEventListener("click", blurOnPointerClick(toggleTrPower));
 powerTrkBtn.addEventListener("click", blurOnPointerClick(toggleTraktorPower));
 panelPowerTrkBtn.addEventListener("click", blurOnPointerClick(toggleTraktorPower));
+powerEuBtn.addEventListener("click", blurOnPointerClick(toggleEuclidPower));
+panelPowerEuBtn.addEventListener("click", blurOnPointerClick(toggleEuclidPower));
 powerDjsBtn.addEventListener("click", blurOnPointerClick(toggleDjsPower));
 panelPowerDjsBtn.addEventListener("click", blurOnPointerClick(toggleDjsPower));
 powerRmxBtn.addEventListener("click", blurOnPointerClick(toggleRmxPower));
@@ -1618,6 +1831,7 @@ function renderPlayhead(): void {
   }
   if (!($("djs-panel").hidden)) djs.render();
   if (!($("traktor-panel").hidden)) traktor.render();
+  if (!audio.playing && !$("euclid-panel").hidden) euclid.setPlayhead(-1);
 }
 
 const MODE_LABEL: Record<EngineMode, string> = {
@@ -1655,6 +1869,10 @@ function onEngineStatus(status: EngineStatus): void {
   if (audio.armed) playBtn.dataset.armed = "true";
   else delete playBtn.dataset.armed;
   if (!$("djs-panel").hidden) djs.render();
+  if (!$("euclid-panel").hidden) {
+    const abs = audio.playing && status.beat >= 0 ? Math.floor(status.beat * 4 + 1e-4) : -1;
+    euclid.setPlayhead(abs);
+  }
 }
 
 // ---- multi-machine audio engine routing (TR Drums vs Pioneer DJS-1000) ----
@@ -1692,11 +1910,23 @@ function audibleStepsForFourBarSlot(
   return out;
 }
 
+function shapeDeckForMix(src: PatternSpec, ch: MasterDeckChannel): PatternSpec {
+  if (Math.abs(ch.level - 1) < 0.005 && !ch.lowCut) return src;
+  const out = cloneSpec(src);
+  for (const v of VOICES) {
+    const sv = out.voices[v.id];
+    let g = ch.level;
+    if (ch.lowCut && (v.id === "kick" || v.id === "low_tom")) g *= v.id === "kick" ? 0 : 0.25;
+    sv.level = Math.max(0, Math.min(1.5, sv.level * g));
+  }
+  return out;
+}
+
 function buildEngineSpec(): PatternSpec {
   const candidates: Array<{ id: "tr" | "traktor" | "djs"; spec: PatternSpec }> = [];
-  if (powerTr) candidates.push({ id: "tr", spec });
-  if (powerTraktor) candidates.push({ id: "traktor", spec: traktorSpec });
-  if (powerDjs) candidates.push({ id: "djs", spec: djsSpec });
+  if (isDeckAudibleInMix("tr")) candidates.push({ id: "tr", spec: shapeDeckForMix(spec, masterMixer.tr) });
+  if (isDeckAudibleInMix("traktor")) candidates.push({ id: "traktor", spec: shapeDeckForMix(traktorSpec, masterMixer.traktor) });
+  if (isDeckAudibleInMix("djs")) candidates.push({ id: "djs", spec: shapeDeckForMix(djsSpec, masterMixer.djs) });
 
   // Place the focused active drum deck FIRST so its voice shaping & kit model win on shared voices
   const focusDrum = isTraktorFocused() ? "traktor" : isDjsFocused() ? "djs" : "tr";
@@ -1792,6 +2022,7 @@ function pushEnginePattern(): void {
   const trIsPrimary =
     powerTr && (!isTraktorFocused() || !powerTraktor) && (!isDjsFocused() || !powerDjs);
   audio.setKit(trIsPrimary ? activeKitId : "", synthSpec);
+  pushMasterMixerRouting();
 }
 
 function buildShareUrl(code: string): string {
@@ -1882,6 +2113,7 @@ function snapshotState(): string {
     voiceFxLevel,
     powerTr,
     powerTraktor,
+    powerEuclid,
     powerDjs,
     powerRmx,
     manualDeckMix,
@@ -1908,6 +2140,7 @@ function restoreSnapshot(raw: string): void {
     voiceFxLevel = typeof parsed.voiceFxLevel === "number" ? parsed.voiceFxLevel : 0.72;
     if (typeof parsed.powerTr === "boolean") powerTr = parsed.powerTr;
     if (typeof parsed.powerTraktor === "boolean") powerTraktor = parsed.powerTraktor;
+    if (typeof parsed.powerEuclid === "boolean") powerEuclid = parsed.powerEuclid;
     if (typeof parsed.powerDjs === "boolean") powerDjs = parsed.powerDjs;
     if (typeof parsed.powerRmx === "boolean") {
       powerRmx = parsed.powerRmx;
@@ -2230,6 +2463,9 @@ $("clear").addEventListener("click", () => {
     for (const v of VOICES) {
       traktorSpec.voices[v.id].steps = EMPTY_STEPS;
     }
+  } else if (isEuclidFocused()) {
+    euclid.clearAll();
+    return;
   } else {
     ensureBarsPopulated(editBank);
     for (const v of VOICES) {
@@ -2260,8 +2496,11 @@ function saveSession(): void {
     voiceFxLevel,
     powerTr,
     powerTraktor,
+    powerEuclid,
     powerDjs,
     powerRmx,
+    euclidState: euclid.getState(),
+    masterMixer,
     manualDeckMix,
   };
   saveString("saved-session", JSON.stringify(payload));
@@ -2304,19 +2543,30 @@ function resetAllMachines(): void {
   powerRmx = true;
   rmx.setBypassed(false);
 
+  euclid.setState(defaultEuclidState(), false);
+  masterMixer = defaultMasterMixer();
+
   manualDeckMix = false;
   if (isDjsFocused()) {
     powerDjs = true;
     powerTr = false;
     powerTraktor = false;
+    powerEuclid = false;
   } else if (isTraktorFocused()) {
     powerTraktor = true;
     powerTr = false;
+    powerDjs = false;
+    powerEuclid = false;
+  } else if (isEuclidFocused()) {
+    powerEuclid = true;
+    powerTr = false;
+    powerTraktor = false;
     powerDjs = false;
   } else {
     powerTr = true;
     powerTraktor = false;
     powerDjs = false;
+    powerEuclid = false;
   }
 
   saveString("saved-session", null);
@@ -2562,7 +2812,7 @@ window.addEventListener("keydown", (e) => {
 
   if (e.code === "Slash" && !mod && !e.altKey) {
     e.preventDefault();
-    if (!e.repeat) howTo.toggle(surfaceMode, boothLeftDeck);
+    if (!e.repeat) howTo.toggle(howToMode(surfaceMode), boothLeftDeck === "euclid" ? "sequencer" : boothLeftDeck);
     return;
   }
   if (e.code === "Space" && !mod && !e.altKey) {
@@ -2592,14 +2842,14 @@ window.addEventListener("keydown", (e) => {
   // =========================================================================
   if (!mod && e.altKey && !e.repeat) {
     // Option + Shift + 1..4 -> Toggle ACTIVE / PASSIVE on any of the 4 machines
-    if (e.shiftKey && vIdx >= 0 && vIdx < 4) {
+    if (e.shiftKey && ((vIdx >= 0 && vIdx < 4) || vIdx === 5)) {
       e.preventDefault();
-      const order: readonly MachineId[] = ["tr", "traktor", "djs", "rmx"];
-      const target = order[vIdx]!;
+      const target: MachineId = vIdx === 5 ? "euclid" : (["tr", "traktor", "djs", "rmx"] as const)[vIdx]!;
       const nowActive = toggleMachineActive(target);
       const btnMap: Readonly<Record<MachineId, HTMLElement>> = {
         tr: powerTrBtn,
         traktor: powerTrkBtn,
+        euclid: powerEuBtn,
         djs: powerDjsBtn,
         rmx: powerRmxBtn,
       };
@@ -2610,13 +2860,13 @@ window.addEventListener("keydown", (e) => {
       return;
     }
 
-    // Option + 1..5 -> Switch directly between machines / views
-    if (!e.shiftKey && vIdx >= 0 && vIdx < 5) {
+    // Option + 1..6 -> Switch directly between machines / views
+    if (!e.shiftKey && vIdx >= 0 && vIdx < 6) {
       e.preventDefault();
-      const modes: readonly SurfaceMode[] = ["sequencer", "traktor", "djs", "rmx", "booth"];
+      const modes: readonly SurfaceMode[] = ["sequencer", "traktor", "djs", "rmx", "booth", "euclid"];
       const next = modes[vIdx]!;
       setSurfaceMode(next);
-      const tabIds = ["mode-seq", "mode-traktor", "mode-djs", "mode-rmx", "mode-booth"] as const;
+      const tabIds = ["mode-seq", "mode-traktor", "mode-djs", "mode-rmx", "mode-booth", "mode-euclid"] as const;
       flashButtonEl($(tabIds[vIdx]!));
       howTo.notifyKeyDown(e.code, `⌥${vIdx + 1} → View: ${$(tabIds[vIdx]!).textContent}`);
       return;
@@ -2638,6 +2888,7 @@ window.addEventListener("keydown", (e) => {
         const activeOrder: Array<{ m: MachineId; mode: SurfaceMode }> = [];
         if (powerTr) activeOrder.push({ m: "tr", mode: "sequencer" });
         if (powerTraktor) activeOrder.push({ m: "traktor", mode: "traktor" });
+        if (powerEuclid) activeOrder.push({ m: "euclid", mode: "euclid" });
         if (powerDjs) activeOrder.push({ m: "djs", mode: "djs" });
         if (powerRmx) activeOrder.push({ m: "rmx", mode: "rmx" });
         if (activeOrder.length > 0) {
@@ -2671,6 +2922,7 @@ window.addEventListener("keydown", (e) => {
     const panelBtnMap: Readonly<Record<MachineId, HTMLElement>> = {
       tr: panelPowerTrBtn,
       traktor: panelPowerTrkBtn,
+      euclid: panelPowerEuBtn,
       djs: panelPowerDjsBtn,
       rmx: panelPowerRmxBtn,
     };
@@ -2688,10 +2940,12 @@ window.addEventListener("keydown", (e) => {
         surfaceMode === "sequencer"
           ? "traktor"
           : surfaceMode === "traktor"
-            ? "djs"
-            : surfaceMode === "djs"
-              ? "rmx"
-              : "sequencer";
+            ? "euclid"
+            : surfaceMode === "euclid"
+              ? "djs"
+              : surfaceMode === "djs"
+                ? "rmx"
+                : "sequencer";
       setSurfaceMode(nextMode);
     }
     const label =
@@ -2755,6 +3009,7 @@ window.addEventListener("keydown", (e) => {
       const panelBtnMap: Readonly<Record<MachineId, HTMLElement>> = {
         tr: panelPowerTrBtn,
         traktor: panelPowerTrkBtn,
+        euclid: panelPowerEuBtn,
         djs: panelPowerDjsBtn,
         rmx: panelPowerRmxBtn,
       };

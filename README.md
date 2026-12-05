@@ -15,7 +15,7 @@
       <img src="https://img.shields.io/badge/%E2%96%B6%20TRY%20NOW-Open%20undeck5%20in%20Browser-ff7a1a?style=for-the-badge" alt="TRY NOW: Open undeck5 in Browser" height="38" />
     </a>
     <br />
-    <sub>Synthesized club drums, Pattern Player, DJS-1000, RMX FX, offline PWA install, and local WAV folder loading right in Chrome / Safari / Edge. On a phone it opens the one-screen <strong>Pocket</strong> layout (patterns, buildups and drums with big buttons), because your friends will absolutely open it in the club toilet queue.</sub>
+    <sub>Synthesized club drums, Pattern Player, Euclid polymetric drum &amp; melody sequencer, DJS-1000, RMX FX, Master Mixer, offline PWA install, and local WAV folder loading right in Chrome / Safari / Edge. On a phone it opens the one-screen <strong>Pocket</strong> layout (patterns, buildups and drums with big buttons), because your friends will absolutely open it in the club toilet queue.</sub>
   </p>
   <p>
     <img src="docs/assets/undeck5-demo.gif" alt="Live walkthrough of undeck5 UI v2: TR Drums, hold-Command shortcuts, Pattern Player Echo riser buildup and Drop, Split Booth with RMX FX, and 30-second Quick guide" width="100%" />
@@ -30,9 +30,9 @@
 
 ## ⚡ How It Works in 10 Seconds (ADHD-Friendly Edition)
 
-1. **Pick a machine at the top (`⌥1`–`⌥5` or `` ` ``):** **TR Drums** (`⌥1`), **Pattern Player** *(Traktor Pro 4+ style, `⌥2`)*, **DJS-1000** (`⌥3`), **RMX FX** (`⌥4`), or **Split** (`⌥5` / `Shift + ~`).
-2. **Press `Space` (or the orange `Play` button):** instant synthesized club drums and heavy sub-bass right out of your laptop, **zero plugins or paid sample packs needed**.
-3. **Click the LED dot next to any tab (or press `\` / `⌥⇧1`–`⌥⇧4`) to turn machines on or off:** off machines stay silent and ignore shortcuts. Hold **`⌘`** anytime (or enable it in **`⋯` Settings**) to reveal every keyboard shortcut overlay on screen.
+1. **Pick a machine at the top (`⌥1`–`⌥6` or `` ` ``):** **TR Drums** (`⌥1`), **Pattern Player** *(Traktor Pro 4+ style, `⌥2`)*, **Euclid** *(polymetric drums + in-key synths, `⌥6`)*, **DJS-1000** (`⌥3`), **RMX FX** (`⌥4`), or **Split** (`⌥5` / `Shift + ~`).
+2. **Press `Space` (or the orange `Play` button):** instant synthesized club drums, acid basslines, hypnotic arps, and dub chords right out of your laptop, **zero plugins or paid sample packs needed**.
+3. **Layer multiple machines with `Mix` (Master Mixer):** click the **`Mix`** pill at the top (or the LED dot next to any tab) to run machines in parallel with per-deck volume faders, **Low cut** (keeps stacked kicks and subs from clashing), **RMX** send routing (choose which decks go through RMX FX vs stay dry), Solo, and Mute. Hold **`⌘`** anytime to reveal every keyboard shortcut overlay on screen.
 4. **Cook a techno buildup & drop with one finger:** on **Pattern Player**, hold **`Echo riser`** (`Q`), **`Noise sweep`** (`W`), **`Snare roll`** (`E`), or **`Reverb wash`** (`T`), then hit **`Drop`** (`R`) on Beat 1 to slam full sub-bass back onto the groove.
 5. **Glue it to your friends' decks:** click the **`Internal clock`** sync pill at the top to open **Clock & sync** for **Pioneer Pro DJ Link** / **Opus Quad**, **Ableton Link**, **USB/DIN MIDI**, or **Tap Tempo**. Press **`?`** anytime for the 30-second Quick guide.
 
@@ -56,9 +56,20 @@ Minimalist club layer deck built to ride underneath or on top of a playing DJ tr
 
 ---
 
-### 2. Three Classic Club Hardware Paradigms + 13" MacBook Booth Split (`⌥5` / `⇧~`)
+### 2. Euclid *(Polymetric Drum & Melody Sequencer + Built-In Club Synths, `⌥6`)*
 
-Pair **TR Grid**, **Pattern Player**, or **DJS-1000** on the left with **Pioneer RMX-1000** on the right on a `1280×800` / `1440×800` screen with zero scrolling, and press **`⌥~`** anytime to swap keyboard focus between the left deck and `RMX-1000`.
+Inspired by Euclidean grid sequencers like Rapid Flow's omniGRID, **Euclid** runs **4 drum tracks** (using built-in DSP or your loaded NI `.wav` samples) alongside **3 built-in stereo club synths** (**Acid Bass**, **Hypnotic Arp**, and **Dub Chord** with tempo-synced ping-pong dub echo) on independent per-track loop lengths (`1–16` steps).
+
+![Euclid: Polymetric drum and melody sequencer with Steps, Pulses, Rotate, Key and Scale quantization, built-in Acid Bass, Hypnotic Arp, and Dub Chord synths, per-step Note lane, and live Euclidean ring](docs/assets/screen-euclid.png)
+
+- **Non-destructive Euclidean rows & polymeters:** dial **Steps**, **Pulses**, and **Rotate** per track (e.g. 12-step acid bass and 9-step arp cycling against a 16-step kick), plus per-track playback direction (`Fwd`, `Rev`, `Ping-pong`, `Rand`) and live Euclidean ring visualizer.
+- **Scale-locked melody discovery by ear:** lock every melodic track to global **Key**, **Scale** (Minor, Phrygian, Dorian, Harmonic Minor, Minor Pentatonic, Major, Chromatic), and **Transpose** (`±12 st`), drag **5 per-step lanes** (`Note`, `Vel`, `Chance`, `Ratchet`, `Gate`), hit **`🎲 Mutate`** for instant in-key hooks, pick from **8 hardware-inspired shuffle profiles**, and hit **`↓ Export MIDI`** to drag a 4-bar `.mid` clip straight into Ableton or Logic.
+
+---
+
+### 3. Three Classic Club Hardware Paradigms + 13" MacBook Booth Split (`⌥5` / `⇧~`)
+
+Pair **TR Grid**, **Pattern Player**, **Euclid**, or **DJS-1000** on the left with **Pioneer RMX-1000** on the right on a `1280×800` / `1440×800` screen with zero scrolling, and open **`Mix`** anytime to balance parallel decks, cut competing lows, or choose which decks feed RMX FX. Press **`⌥~`** to swap keyboard focus between the left deck and `RMX-1000`.
 
 ![Booth Split: Zero-scroll 1440x800 cockpit pairing the 64-step TR drum machine on the left with the RMX-1000 Remix Station on the right](docs/assets/screen-booth-split.png)
 
@@ -66,6 +77,7 @@ Pair **TR Grid**, **Pattern Player**, or **DJS-1000** on the left with **Pioneer
 | :--- | :--- | :--- |
 | **🥁 TR Step Sequencer** | View: `⌥1` · Toggle: `\` or `⌥⇧1` | `10×16` grid with **64-step `A–D` chains**, 7 drum circuits (`TR-8O8`, `TR-9O9`, `TR-7O7`, `TR-6O6`, `TR-72x`, `CR-78`), Breakbeat presets, **`Hold R` Fill**, and **`⌥F` Auto-Fill** |
 | **🎛️ Pattern Player** | View: `⌥2` · Toggle: `\` or `⌥⇧2` | **12 Techno / House / Breakbeat loops** (`1–0, -, =`), heavy sub weight, **`KICK CUT` (`.`)**, **`DUCKING` (`U`)**, and **1-button Buildup → Drop (`Q/W/E/T` → `R`)** |
+| **🧬 Euclid** | View: `⌥6` · Toggle: `\` or `⌥⇧6` | **7 polymetric tracks** (4 Drums + **Acid Bass**, **Hypnotic Arp**, **Dub Chord**), **Steps / Pulses / Rotate**, Key + Scale lock, **5 per-step lanes**, **8 shuffle profiles**, **`🎲 Mutate`**, and **4-bar `.mid` export** |
 | **🟦 DJS-1000 Deck** | View: `⌥3` · Toggle: `\` or `⌥⇧3` | **8 Scenes** (incl. Breakbeats `S3`, `S6`, `S8`), left-hand **`4×4` RGB Pads** (`1–4 / Q–R / A–F / Z–V`), **Touch Strip** (`G/H/J/K`), and quantized **Live Rec** (`U`) |
 | **🌀 RMX-1000 Station** | View: `⌥4` · Toggle: `\` or `⌥⇧4` | **3-Band Isolator Kills** (`Q/W/E`), **10 Scene FX** (`Y–P` Build / `A–G` Break), **X-Pad Roll Ribbon** (`1–4` + `5–0`), and **`Hold R` Release Lever** |
 
@@ -73,7 +85,7 @@ Pair **TR Grid**, **Pattern Player**, or **DJS-1000** on the left with **Pioneer
 
 ---
 
-### 3. 30-Second Quick Guide & Full Animated Visual Manual (`?`)
+### 4. 30-Second Quick Guide & Full Animated Visual Manual (`?`)
 
 Press **`?`** anytime for a **3-step 30-second Quick guide** tailored to whichever machine you're on, with an expandable **Keyboard map** and the full **3Blue1Brown-style animated manual** tucked neatly underneath so beginners aren't hit with a wall of text.
 

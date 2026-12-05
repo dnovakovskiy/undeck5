@@ -124,6 +124,8 @@ export class AudioEngine {
   private runtimePlaying = false;
   private voiceSamples: Array<{ pcm: Float32Array; name: string } | null> = new Array(10).fill(null);
   private sampleMeta: Record<string, unknown> | null = null;
+  private euclidState: Record<string, unknown> | null = null;
+  private mixerRouting = { drumsRmxSend: true, drumsLowCut: false };
   private decodeCtx: AudioContext | null = null;
 
   state: AudioState = "idle";
@@ -359,6 +361,12 @@ export class AudioEngine {
     this.send({ type: "clock-mode", mode: this.clockMode });
     this.send({ type: "vfx-level", level: this.voiceFxLevel });
     this.send({ type: "rmx-state", state: this.rmxState as unknown as Record<string, unknown> });
+    this.send({
+      type: "mixer-routing",
+      drumsRmxSend: this.mixerRouting.drumsRmxSend,
+      drumsLowCut: this.mixerRouting.drumsLowCut,
+    });
+    if (this.euclidState) this.send({ type: "euclid-state", state: this.euclidState });
     if (this.sampleMeta) this.send({ type: "sample-meta", meta: this.sampleMeta });
     for (let i = 0; i < this.voiceSamples.length; i++) {
       const s = this.voiceSamples[i];
@@ -701,6 +709,21 @@ export class AudioEngine {
   setSampleMeta(meta: Record<string, unknown>): void {
     this.sampleMeta = meta;
     this.send({ type: "sample-meta", meta });
+  }
+
+  setEuclidState(state: Record<string, unknown>): void {
+    this.euclidState = state;
+    this.send({ type: "euclid-state", state });
+  }
+
+  async auditionEuclid(payload: Record<string, unknown>): Promise<void> {
+    await this.ensureStarted();
+    this.send({ type: "euclid-audition", payload });
+  }
+
+  setMixerRouting(drumsRmxSend: boolean, drumsLowCut: boolean): void {
+    this.mixerRouting = { drumsRmxSend, drumsLowCut };
+    this.send({ type: "mixer-routing", drumsRmxSend, drumsLowCut });
   }
 
   /**

@@ -116,6 +116,10 @@ export function template(o: TemplateOptions): string {
         <button id="power-traktor" type="button" class="mach-btn mach-trk mtab-power" aria-pressed="false" aria-label="Pattern Player on or off" title="Turn Pattern Player on / off"><i class="mach-led" aria-hidden="true"></i><em id="power-trk-state" class="mach-state sr-only">PASSIVE</em></button>
         <button id="mode-traktor" type="button" class="mode-tab" data-key="⌥2" aria-pressed="false" title="Pattern Player (⌥2)">Pattern Player</button>
       </div>
+      <div class="mtab" data-mach="euclid">
+        <button id="power-euclid" type="button" class="mach-btn mach-eu mtab-power" aria-pressed="false" aria-label="Euclid on or off" title="Turn Euclid drums &amp; melody on / off"><i class="mach-led" aria-hidden="true"></i><em id="power-eu-state" class="mach-state sr-only">PASSIVE</em></button>
+        <button id="mode-euclid" type="button" class="mode-tab" data-key="⌥6" aria-pressed="false" title="Euclid: polymetric drums &amp; in-key melodies (⌥6)">Euclid</button>
+      </div>
       <div class="mtab" data-mach="djs">
         <button id="power-djs" type="button" class="mach-btn mach-djs mtab-power" aria-pressed="false" aria-label="DJS-1000 on or off" title="Turn DJS-1000 on / off"><i class="mach-led" aria-hidden="true"></i><em id="power-djs-state" class="mach-state sr-only">PASSIVE</em></button>
         <button id="mode-djs" type="button" class="mode-tab" data-key="⌥3" aria-pressed="false" title="DJS-1000 pads &amp; scenes (⌥3)">DJS-1000</button>
@@ -138,6 +142,7 @@ export function template(o: TemplateOptions): string {
         <div class="meter-mark"></div>
       </div>
       <button id="sync-pill" type="button" class="sync-pill" aria-expanded="false" aria-controls="clock" title="Clock &amp; sync: CDJs, Ableton Link, MIDI"><i class="sync-dot" aria-hidden="true"></i><span id="sync-pill-label">Internal clock</span></button>
+      <button id="master-mixer-btn" type="button" class="sync-pill mixer-pill" aria-expanded="false" aria-controls="master-mixer-drawer" title="Master mixer: balance volume, low cut &amp; RMX FX send across machines"><span id="master-mixer-label">Mix</span></button>
       <div class="bpm" role="group" aria-labelledby="bpm-label">
         <div class="bpm-row">
           <button type="button" class="sq" data-bpm="-1" aria-label="Tempo down" title="Tempo down 1 BPM (Shift: 0.1)">−</button>
@@ -200,6 +205,41 @@ export function template(o: TemplateOptions): string {
         <h3 id="session-title">Session</h3>
         <p class="hint">Save keeps your patterns for next time. Reset returns every machine to factory sounds.</p>
       </section>
+    </div>
+  </section>
+
+  <section class="panel drawer master-mixer-drawer" id="master-mixer-drawer" aria-label="Master Mixer">
+    <div class="drawer-head">
+      <div>
+        <h2>Master mixer</h2>
+        <p class="hint">Layer machines in parallel: balance levels, cut competing lows, and choose which decks feed RMX FX.</p>
+      </div>
+      <div class="mm-head-actions">
+        <button id="mm-reset" type="button" class="small">Reset mix</button>
+        <button id="mm-close" type="button" class="small" aria-label="Close master mixer">Done</button>
+      </div>
+    </div>
+    <div class="mm-strips" id="mm-strips">
+      ${(["tr", "traktor", "euclid", "djs"] as const)
+        .map((id) => {
+          const names = { tr: "TR Drums", traktor: "Pattern Player", euclid: "Euclid", djs: "DJS-1000" } as const;
+          const cls = { tr: "mach-tr", traktor: "mach-trk", euclid: "mach-eu", djs: "mach-djs" } as const;
+          return `
+      <div class="mm-strip" data-mm-deck="${id}">
+        <div class="mm-strip-top">
+          <button type="button" class="mach-btn ${cls[id]} mm-power" data-mm-power="${id}" aria-pressed="${id === "tr"}"><i class="mach-led" aria-hidden="true"></i><span>${names[id]}</span></button>
+          <output class="mono-out mm-lvl-out" data-mm-lvl-out="${id}">${id === "euclid" ? "92%" : "100%"}</output>
+        </div>
+        <input type="range" class="mm-fader" data-mm-level="${id}" min="0" max="1.25" step="0.01" value="${id === "euclid" ? "0.92" : "1"}" aria-label="${names[id]} volume" />
+        <div class="mm-strip-btns">
+          <button type="button" class="toggle small mm-lowcut" data-mm-lowcut="${id}" aria-pressed="false" title="Cut kick/sub lows so layered decks never clash">Low cut</button>
+          <button type="button" class="toggle small mm-rmx" data-mm-rmx="${id}" aria-pressed="true" title="Send this machine through RMX FX (off = stays dry)">RMX</button>
+          <button type="button" class="solo mm-solo" data-mm-solo="${id}" aria-pressed="false" title="Solo ${names[id]}">S</button>
+          <button type="button" class="mute mm-mute" data-mm-mute="${id}" aria-pressed="false" title="Mute ${names[id]}">M</button>
+        </div>
+      </div>`;
+        })
+        .join("")}
     </div>
   </section>
 
@@ -376,6 +416,66 @@ export function template(o: TemplateOptions): string {
   </section>
 
   <div class="booth-seq-col">
+  <section class="panel euclid-panel" id="euclid-panel" aria-labelledby="euclid-title" hidden>
+    <div class="panel-head eu-top-bar">
+      <div class="eu-brand">
+        <h2 id="euclid-title">Euclid</h2>
+        <select id="eu-preset" aria-label="Euclid preset"></select>
+        <div class="eu-scale-group" role="group" aria-label="Musical key and scale">
+          <select id="eu-key" aria-label="Musical key"></select>
+          <select id="eu-scale" aria-label="Musical scale"></select>
+          <button id="eu-tr-down" type="button" class="small" title="Transpose down 1 semitone">−</button>
+          <output id="eu-transpose-out" class="mono-out eu-tr-out">0 st</output>
+          <button id="eu-tr-up" type="button" class="small" title="Transpose up 1 semitone">+</button>
+        </div>
+        <select id="eu-shuffle" aria-label="Hardware shuffle profile" title="Hardware-inspired shuffle &amp; groove"></select>
+        <button id="eu-mutate" type="button" class="small eu-mutate-btn" title="Generate a fresh in-key melody across Bass, Arp and Dub Chord">🎲 Mutate</button>
+      </div>
+      <div class="eu-head-actions">
+        <button id="panel-power-euclid" type="button" class="panel-power-btn mach-eu" aria-pressed="false" title="Turn Euclid on / off"><i class="mach-led" aria-hidden="true"></i><span id="panel-power-eu-label">Off</span></button>
+        <button id="booth-swap-tr-from-eu" type="button" class="small booth-only-btn" title="Switch Split left deck to TR Drums">TR Grid ⇄</button>
+        <button id="eu-export-midi" type="button" class="small eu-midi-btn" title="Download a 4-bar Standard MIDI File (.mid) to drag into Ableton or Logic">↓ Export MIDI</button>
+      </div>
+    </div>
+
+    <div class="eu-matrix" role="region" aria-label="Euclidean drum and melody tracks">
+      <div class="eu-col-head">
+        <span>Track</span>
+        <div class="eu-ctrl-labels"><span>Steps</span><span>Pulses</span><span>Rotate</span></div>
+        <div class="eu-step-nums" aria-hidden="true">${Array.from({ length: 16 }, (_, i) => `<span class="${i % 4 === 0 ? "beat" : ""}">${i + 1}</span>`).join("")}</div>
+      </div>
+      <div id="eu-rows" class="eu-rows"></div>
+    </div>
+
+    <div class="eu-bottom" role="region" aria-label="Selected track synth and per-step lane editor">
+      <div id="eu-synth-card" class="eu-card eu-synth-card"></div>
+      <div class="eu-card eu-lane-card">
+        <div class="eu-card-head">
+          <strong id="eu-lane-title">Acid Bass · 12 steps</strong>
+          <div class="eu-lane-tabs" id="eu-lane-tabs" role="group" aria-label="Per-step lane mode">
+            <button type="button" class="toggle small" data-eu-lane="note" aria-pressed="true">Note</button>
+            <button type="button" class="toggle small" data-eu-lane="vel" aria-pressed="false">Vel</button>
+            <button type="button" class="toggle small" data-eu-lane="chance" aria-pressed="false">Chance</button>
+            <button type="button" class="toggle small" data-eu-lane="ratchet" aria-pressed="false">Ratchet</button>
+            <button type="button" class="toggle small" data-eu-lane="gate" aria-pressed="false">Gate</button>
+            <button id="eu-lane-rand" type="button" class="small" title="Randomize this lane">🎲</button>
+          </div>
+        </div>
+        <div id="eu-lane-bars" class="eu-lane-bars"></div>
+      </div>
+      <div class="eu-card eu-ring-card">
+        <div class="eu-card-head">
+          <strong>Euclidean ring</strong>
+          <output id="eu-ring-label" class="mono-out">E(7, 12) +1</output>
+        </div>
+        <div class="eu-ring-body">
+          <svg id="eu-ring-svg" class="eu-ring-svg" viewBox="0 0 100 100" aria-hidden="true"></svg>
+          <div id="eu-ring-info" class="eu-ring-info"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="panel traktor-panel" id="traktor-panel" aria-labelledby="trk-title" hidden>
     <div class="panel-head trk-head">
       <div class="trk-brand">
@@ -565,6 +665,7 @@ export function template(o: TemplateOptions): string {
       </div>
       <div class="grid-head-right">
         <button id="booth-swap-trk" type="button" class="small booth-only-btn" title="Show Pattern Player on the left">Pattern Player ⇄</button>
+        <button id="booth-swap-euclid" type="button" class="small booth-only-btn" title="Show Euclid on the left">Euclid ⇄</button>
         <button id="booth-swap-djs" type="button" class="small booth-only-btn" title="Show DJS-1000 on the left">DJS-1000 ⇄</button>
         <span class="hint" id="grid-hint"></span>
       </div>

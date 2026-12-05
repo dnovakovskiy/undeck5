@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased: Pocket (phone) layout
+## Unreleased: Euclid Sequencer, Master Mixer & Pocket (phone) layout
 
+- **Euclid drum & melody sequencer (`⌥6`):** New Euclidean polymetric sequencer with 4 drum tracks (built-in DSP or loaded NI `.wav` samples) + 3 built-in stereo club synths (**Acid Bass**, **Hypnotic Arp**, **Dub Chord** with tempo-synced ping-pong dub echo) running natively inside the AudioWorklet engine. Includes non-destructive **Steps / Pulses / Rotate**, per-track playback direction (`Fwd`, `Rev`, `Ping-pong`, `Rand`), global **Key + Scale + Transpose** lock, **5 draggable per-step lanes** (`Note`, `Vel`, `Chance`, `Ratchet`, `Gate`), **8 hardware-inspired shuffle profiles**, **5 club presets**, **`🎲 Mutate`**, live **Euclidean SVG ring**, Booth Split support (`Euclid ⇄`), and **4-bar Type 1 `.mid` export**.
+- **Master Mixer (`Mix` drawer):** Layer **TR Drums**, **Pattern Player**, **Euclid**, and **DJS-1000** in parallel with per-deck power, **0–125% volume faders**, **Low cut** (prevents competing kick/sub buildup across stacked machines), **RMX** send routing (route each deck pre-RMX FX or keep it dry post-RMX before the safety limiter), **Solo**, **Mute**, and **Reset mix**. Header pill displays **`Mix · N live`** whenever multiple decks run together.
 - **Pocket mode on phones:** Phones now open a one-screen layout with two tabs. **Patterns** shows 12 big pattern pads, Kick off, Duck, the 4 hold buildups and Drop. **Drums** shows the TR grid 8 steps at a time with big squares. Play and the menu stay pinned to the bottom of the screen. Every other machine is one tap away under **Full version ↗**, and the app remembers your choice. Add `?pocket=1` or `?pocket=0` to the URL to force either layout.
 - **Phone audio fixes:**
   - iPhones play sound even with the silent switch on (Safari 17+).
