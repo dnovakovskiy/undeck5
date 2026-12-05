@@ -4,15 +4,19 @@
 // backed by 3 built-in stereo club synths + drum voices right inside EngineHost.
 
 import {
+  applyEuclidPatch,
   effectiveTrackHits,
   EUCLID_MAX_STEPS,
   EUCLID_PRESETS,
   EUCLID_SHUFFLES,
+  euclidPatchesForKind,
+  euclidPatchMeta,
   exportEuclidMidi,
   getScale,
   KEY_NAMES,
   midiToName,
   mutateEuclidMelody,
+  randomizeEuclidTrackSound,
   randomizeTrackLane,
   scaleChordMidiNotes,
   scaleDegreeToMidi,
@@ -342,8 +346,8 @@ export class EuclidPanelController {
       pick.type = "button";
       pick.className = "eu-track-btn";
       pick.setAttribute("aria-pressed", String(isSel));
-      const tag = tr.kind === "drum" ? (isPoly ? `POLY ${tr.steps}` : "DRUM") : tr.kind === "bass" ? "SYNTH" : tr.kind === "arp" ? "ARP" : "STAB";
-      pick.innerHTML = `<span class="eu-tname">${tr.name}</span><span class="eu-ttag">${tag}</span>`;
+      const pMeta = euclidPatchMeta(tr.kind, tr.synth.patch, tr.drumVoiceIdx);
+      pick.innerHTML = `<span class="eu-tname">${tr.name}</span><span class="eu-ttag" title="Sound: ${pMeta.name}">${pMeta.short}</span>`;
       pick.addEventListener("click", () => {
         this.selectedTrackIdx = tIdx;
         if (tr.kind !== "drum" && this.laneMode === "vel") this.laneMode = "note";
@@ -466,8 +470,15 @@ export class EuclidPanelController {
     if (!tr) return;
     const mode = this.effectiveLaneMode(tr);
 
-    // 1. Track sound & timing controls card
+    // 1. Track Sound & Synth Designer card
     const isMel = tr.kind !== "drum";
+    const patches = euclidPatchesForKind(tr.kind);
+    const activePatch = euclidPatchMeta(tr.kind, tr.synth.patch, tr.drumVoiceIdx);
+    const patchIdx = Math.max(0, patches.findIndex((p) => p.id === activePatch.id));
+    if (!tr.synth.patch) tr.synth.patch = activePatch.id;
+    if (tr.synth.space === undefined) tr.synth.space = tr.kind === "bass" ? 0.18 : tr.kind === "drum" ? 0.08 : 0.56;
+    if (tr.synth.tune === undefined) tr.synth.tune = 0;
+
     const mkRange = (
       id: string,
       label: string,
@@ -477,9 +488,10 @@ export class EuclidPanelController {
       step: number,
       fmt: (v: number) => string,
       onChange: (v: number) => void,
+      extraClass = "",
     ): HTMLElement => {
       const wrap = document.createElement("label");
-      wrap.className = "knob";
+      wrap.className = extraClass ? `knob ${extraClass}` : "knob";
       const sp = document.createElement("span");
       sp.className = "knob-label";
       const out = document.createElement("output");
@@ -504,6 +516,40 @@ export class EuclidPanelController {
 
     const synthHead = document.createElement("div");
     synthHead.className = "eu-card-head";
+    const headRight = document.createElement("div");
+    headRight.className = "eu-head-mini";
+    if (isMel) {
+      const octWrap = document.createElement("div");
+      octWrap.className = "eu-oct-group";
+      octWrap.title = "Base octave";
+      const octDown = document.createElement("button");
+      octDown.type = "button";
+      octDown.id = "eu-oct-down";
+      octDown.className = "small";
+      octDown.textContent = "−";
+      octDown.setAttribute("aria-label", `${tr.name} octave down`);
+      octDown.addEventListener("click", () => {
+        tr.baseOctave = Math.max(1, tr.baseOctave - 1);
+        this.auditionStep(tr, 0);
+        this.emit();
+      });
+      const octLbl = document.createElement("span");
+      octLbl.id = "eu-oct-out";
+      octLbl.textContent = `Oct ${tr.baseOctave}`;
+      const octUp = document.createElement("button");
+      octUp.type = "button";
+      octUp.id = "eu-oct-up";
+      octUp.className = "small";
+      octUp.textContent = "+";
+      octUp.setAttribute("aria-label", `${tr.name} octave up`);
+      octUp.addEventListener("click", () => {
+        tr.baseOctave = Math.min(5, tr.baseOctave + 1);
+        this.auditionStep(tr, 0);
+        this.emit();
+      });
+      octWrap.append(octDown, octLbl, octUp);
+      headRight.appendChild(octWrap);
+    }
     const dirBtn = document.createElement("button");
     dirBtn.type = "button";
     dirBtn.className = "small";
@@ -514,21 +560,82 @@ export class EuclidPanelController {
       tr.direction = DIRECTIONS[(idx + 1) % DIRECTIONS.length]!;
       this.emit();
     });
+    headRight.appendChild(dirBtn);
     synthHead.innerHTML = `<strong>${tr.name}</strong>`;
-    synthHead.appendChild(dirBtn);
+    synthHead.appendChild(headRight);
+
+    // Prominent Synth / Sound Patch picker bar: ◀ [ Patch Select ] ▶
+    const patchBar = document.createElement("div");
+    patchBar.className = `eu-patch-bar eu-kind-${tr.kind}`;
+    const prevPatch = document.createElement("button");
+    prevPatch.type = "button";
+    prevPatch.id = "eu-patch-prev";
+    prevPatch.className = "small";
+    prevPatch.textContent = "◀";
+    prevPatch.title = "Previous synth / sound";
+    prevPatch.setAttribute("aria-label", "Previous sound");
+    prevPatch.addEventListener("click", () => {
+      const next = patches[(patchIdx - 1 + patches.length) % patches.length]!;
+      applyEuclidPatch(tr, next.id);
+      this.auditionStep(tr, 0);
+      this.emit();
+      this.cb.onSay(`${tr.name} sound → ${next.name}`);
+    });
+
+    const patchSel = document.createElement("select");
+    patchSel.id = "eu-patch-select";
+    patchSel.setAttribute("aria-label", `${tr.name} synth sound`);
+    patchSel.innerHTML = patches.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+    patchSel.value = activePatch.id;
+    patchSel.addEventListener("change", () => {
+      applyEuclidPatch(tr, patchSel.value);
+      const chosen = euclidPatchMeta(tr.kind, patchSel.value, tr.drumVoiceIdx);
+      this.auditionStep(tr, 0);
+      this.emit();
+      this.cb.onSay(`${tr.name} sound → ${chosen.name}`);
+    });
+
+    const nextPatch = document.createElement("button");
+    nextPatch.type = "button";
+    nextPatch.id = "eu-patch-next";
+    nextPatch.className = "small";
+    nextPatch.textContent = "▶";
+    nextPatch.title = "Next synth / sound";
+    nextPatch.setAttribute("aria-label", "Next sound");
+    nextPatch.addEventListener("click", () => {
+      const next = patches[(patchIdx + 1) % patches.length]!;
+      applyEuclidPatch(tr, next.id);
+      this.auditionStep(tr, 0);
+      this.emit();
+      this.cb.onSay(`${tr.name} sound → ${next.name}`);
+    });
+    patchBar.append(prevPatch, patchSel, nextPatch);
 
     const knobGrid = document.createElement("div");
     knobGrid.className = "eu-knob-grid";
-    knobGrid.append(
-      mkRange("eu-k-level", "Level", tr.level, 0, 1.2, 0.02, (v) => `${Math.round(v * 100)}%`, (v) => (tr.level = v)),
-      mkRange("eu-k-shift", "Shift", tr.shiftMs, -24, 24, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`, (v) => (tr.shiftMs = v)),
-    );
     if (isMel) {
+      const driveLabel =
+        activePatch.id === "fm_bass" || activePatch.id === "fm_bell" || activePatch.id === "fm_glass"
+          ? "FM depth"
+          : "Drive";
       knobGrid.append(
         mkRange("eu-k-cut", "Cutoff", tr.synth.cutoff, 0.05, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.cutoff = v)),
         mkRange("eu-k-res", "Reso", tr.synth.reso, 0, 0.92, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.reso = v)),
         mkRange("eu-k-dec", "Decay", tr.synth.decay, 0.1, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.decay = v)),
+        mkRange("eu-k-drv", driveLabel, tr.synth.drive, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.drive = v)),
+        mkRange("eu-k-space", "Space", tr.synth.space, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.space = v)),
         mkRange("eu-k-echo", "Dub echo", tr.synth.echo, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.echo = v)),
+        mkRange("eu-k-level", "Level", tr.level, 0, 1.2, 0.02, (v) => `${Math.round(v * 100)}%`, (v) => (tr.level = v), "eu-booth-hide"),
+        mkRange("eu-k-shift", "Shift", tr.shiftMs, -24, 24, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`, (v) => (tr.shiftMs = v), "eu-booth-hide"),
+      );
+    } else {
+      knobGrid.append(
+        mkRange("eu-k-tune", "Tune", tr.synth.tune, -12, 12, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} st`, (v) => (tr.synth.tune = v)),
+        mkRange("eu-k-dec", "Decay", tr.synth.decay, 0.1, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.decay = v)),
+        mkRange("eu-k-drv", "Punch", tr.synth.drive, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.drive = v)),
+        mkRange("eu-k-echo", "Dub echo", tr.synth.echo, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.echo = v)),
+        mkRange("eu-k-level", "Level", tr.level, 0, 1.2, 0.02, (v) => `${Math.round(v * 100)}%`, (v) => (tr.level = v), "eu-booth-hide"),
+        mkRange("eu-k-shift", "Shift", tr.shiftMs, -24, 24, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`, (v) => (tr.shiftMs = v), "eu-booth-hide"),
       );
     }
     const actionsRow = document.createElement("div");
@@ -537,7 +644,7 @@ export class EuclidPanelController {
       const slideBtn = document.createElement("button");
       slideBtn.type = "button";
       slideBtn.className = "toggle small";
-      slideBtn.textContent = tr.synth.slide ? "Acid slide on" : "Acid slide off";
+      slideBtn.textContent = tr.synth.slide ? "Slide on" : "Slide off";
       slideBtn.setAttribute("aria-pressed", String(tr.synth.slide));
       slideBtn.addEventListener("click", () => {
         tr.synth.slide = !tr.synth.slide;
@@ -545,14 +652,26 @@ export class EuclidPanelController {
       });
       actionsRow.appendChild(slideBtn);
     }
+    const randSoundBtn = document.createElement("button");
+    randSoundBtn.type = "button";
+    randSoundBtn.id = "eu-sound-rand";
+    randSoundBtn.className = "small eu-sound-rand-btn";
+    randSoundBtn.textContent = "🎲 Sound";
+    randSoundBtn.title = "Try a different synth or drum sound for this track";
+    randSoundBtn.addEventListener("click", () => {
+      const next = randomizeEuclidTrackSound(tr);
+      this.auditionStep(tr, 0);
+      this.emit();
+      this.cb.onSay(`${tr.name} → ${next.name}`);
+    });
     const audBtn = document.createElement("button");
     audBtn.type = "button";
     audBtn.className = "small";
     audBtn.textContent = "Audition";
     audBtn.addEventListener("click", () => this.auditionStep(tr, 0));
-    actionsRow.appendChild(audBtn);
+    actionsRow.append(randSoundBtn, audBtn);
 
-    this.synthCardEl.replaceChildren(synthHead, knobGrid, actionsRow);
+    this.synthCardEl.replaceChildren(synthHead, patchBar, knobGrid, actionsRow);
 
     // 2. Per-Step Lane Editor
     this.laneTitleEl.textContent = `${tr.name} · ${tr.steps} steps`;

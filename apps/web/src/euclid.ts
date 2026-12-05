@@ -115,13 +115,126 @@ export const SCALES: readonly ScaleDef[] = [
 
 export const EUCLID_MAX_STEPS = 16;
 
+export interface EuclidPatchDef {
+  id: string;
+  name: string;
+  short: string;
+  /** Optional drum voice slot (0..9) for NI/WAV sample lookup when kind === "drum". */
+  drumVoiceIdx?: number;
+  /** Recommended musical starting parameters when switching to this patch. */
+  defaults: Partial<EuclidSynthParams>;
+}
+
 export interface EuclidSynthParams {
+  /** Selected synth or drum sound model id. */
+  patch: string;
   cutoff: number; // 0..1
   reso: number; // 0..1
   decay: number; // 0..1
-  drive: number; // 0..1
-  echo: number; // 0..1
+  drive: number; // 0..1 (saturation / FM timbre)
+  echo: number; // 0..1 (tempo-synced ping-pong dub echo)
+  space: number; // 0..1 (stereo chorus + dark club reverb)
+  tune: number; // -12..+12 semitones (drums & fine pitch)
   slide: boolean;
+}
+
+export const EUCLID_BASS_PATCHES: readonly EuclidPatchDef[] = [
+  { id: "acid", name: "Acid Squelch", short: "ACID", defaults: { cutoff: 0.56, reso: 0.66, decay: 0.42, drive: 0.68, echo: 0.16, space: 0.12, slide: true } },
+  { id: "sub_rumble", name: "Berlin Sub Rumble", short: "SUB", defaults: { cutoff: 0.34, reso: 0.22, decay: 0.68, drive: 0.46, echo: 0.14, space: 0.22, slide: true } },
+  { id: "fm_bass", name: "FM Warehouse Bass", short: "FM", defaults: { cutoff: 0.62, reso: 0.3, decay: 0.4, drive: 0.72, echo: 0.2, space: 0.18, slide: false } },
+  { id: "reese", name: "Detuned Reese", short: "REESE", defaults: { cutoff: 0.48, reso: 0.32, decay: 0.72, drive: 0.52, echo: 0.18, space: 0.42, slide: true } },
+  { id: "sh_pluck", name: "SH Analog Pluck", short: "PLUCK", defaults: { cutoff: 0.58, reso: 0.42, decay: 0.34, drive: 0.38, echo: 0.2, space: 0.2, slide: false } },
+  { id: "house_organ", name: "M1 Club Organ", short: "ORGAN", defaults: { cutoff: 0.74, reso: 0.18, decay: 0.38, drive: 0.36, echo: 0.24, space: 0.32, slide: false } },
+];
+
+export const EUCLID_ARP_PATCHES: readonly EuclidPatchDef[] = [
+  { id: "hypno_pluck", name: "Hypnotic Pluck", short: "PLUCK", defaults: { cutoff: 0.62, reso: 0.44, decay: 0.42, drive: 0.28, echo: 0.62, space: 0.44 } },
+  { id: "fm_bell", name: "FM Metallic Bell", short: "BELL", defaults: { cutoff: 0.78, reso: 0.24, decay: 0.58, drive: 0.56, echo: 0.7, space: 0.58 } },
+  { id: "supersaw", name: "Rave Supersaw", short: "SSAW", defaults: { cutoff: 0.68, reso: 0.34, decay: 0.48, drive: 0.45, echo: 0.55, space: 0.64 } },
+  { id: "acid_lead", name: "Reso Acid Lead", short: "LEAD", defaults: { cutoff: 0.64, reso: 0.72, decay: 0.36, drive: 0.66, echo: 0.54, space: 0.32 } },
+  { id: "marimba", name: "Wood Mallet", short: "WOOD", defaults: { cutoff: 0.72, reso: 0.18, decay: 0.36, drive: 0.24, echo: 0.56, space: 0.42 } },
+  { id: "analog_keys", name: "Juno Warm Keys", short: "KEYS", defaults: { cutoff: 0.56, reso: 0.28, decay: 0.62, drive: 0.22, echo: 0.5, space: 0.68 } },
+];
+
+export const EUCLID_DUB_PATCHES: readonly EuclidPatchDef[] = [
+  { id: "dub_stab", name: "Basic Channel Dub", short: "DUB", defaults: { cutoff: 0.44, reso: 0.54, decay: 0.54, drive: 0.42, echo: 0.84, space: 0.62 } },
+  { id: "organ_stab", name: "House Organ Stab", short: "ORGAN", defaults: { cutoff: 0.76, reso: 0.22, decay: 0.38, drive: 0.36, echo: 0.52, space: 0.46 } },
+  { id: "lush_pad", name: "Lush Stereo Pad", short: "PAD", defaults: { cutoff: 0.52, reso: 0.26, decay: 0.88, drive: 0.24, echo: 0.64, space: 0.84 } },
+  { id: "fm_glass", name: "FM Glass Chord", short: "GLASS", defaults: { cutoff: 0.74, reso: 0.28, decay: 0.62, drive: 0.52, echo: 0.78, space: 0.72 } },
+  { id: "rave_brass", name: "Rave Brass Stab", short: "BRASS", defaults: { cutoff: 0.66, reso: 0.42, decay: 0.44, drive: 0.62, echo: 0.58, space: 0.52 } },
+  { id: "lofi_keys", name: "Warm EP Chord", short: "EP", defaults: { cutoff: 0.6, reso: 0.18, decay: 0.68, drive: 0.28, echo: 0.62, space: 0.66 } },
+];
+
+export const EUCLID_DRUM_PATCHES: readonly EuclidPatchDef[] = [
+  { id: "kick_9x9", name: "Club 9O9 Kick", short: "9O9 BD", drumVoiceIdx: 0, defaults: { decay: 0.5, drive: 0.52, tune: 0, echo: 0 } },
+  { id: "kick_sub", name: "Sub 8O8 Boom", short: "8O8 BD", drumVoiceIdx: 0, defaults: { decay: 0.78, drive: 0.42, tune: -2, echo: 0 } },
+  { id: "kick_hard", name: "Warehouse Rumble", short: "HARD BD", drumVoiceIdx: 0, defaults: { decay: 0.64, drive: 0.86, tune: -1, echo: 0.08 } },
+  { id: "clap_9x9", name: "9O9 Layered Clap", short: "CLAP", drumVoiceIdx: 6, defaults: { decay: 0.46, drive: 0.32, tune: 0, echo: 0.24 } },
+  { id: "snare_tight", name: "Club Snare", short: "SNARE", drumVoiceIdx: 1, defaults: { decay: 0.42, drive: 0.44, tune: 0, echo: 0.18 } },
+  { id: "rim_dub", name: "Dub Rimshot", short: "RIM", drumVoiceIdx: 5, defaults: { decay: 0.34, drive: 0.36, tune: 0, echo: 0.42 } },
+  { id: "hat_closed", name: "9O9 Crisp Hat", short: "CH", drumVoiceIdx: 7, defaults: { decay: 0.28, drive: 0.22, tune: 0, echo: 0.06 } },
+  { id: "hat_open", name: "9O9 Open Hat", short: "OH", drumVoiceIdx: 8, defaults: { decay: 0.62, drive: 0.24, tune: 0, echo: 0.12 } },
+  { id: "shaker", name: "16th Shaker", short: "SHKR", drumVoiceIdx: 7, defaults: { decay: 0.32, drive: 0.16, tune: 2, echo: 0.1 } },
+  { id: "perc_wood", name: "Wood Perc", short: "WOOD", drumVoiceIdx: 5, defaults: { decay: 0.3, drive: 0.26, tune: 2, echo: 0.36 } },
+  { id: "perc_fm", name: "FM Techno Zap", short: "FM PERC", drumVoiceIdx: 5, defaults: { decay: 0.38, drive: 0.64, tune: 0, echo: 0.44 } },
+  { id: "perc_tom", name: "Analog Tom", short: "TOM", drumVoiceIdx: 3, defaults: { decay: 0.48, drive: 0.4, tune: -2, echo: 0.3 } },
+  { id: "perc_cowbell", name: "8O8 Cowbell", short: "CB", drumVoiceIdx: 9, defaults: { decay: 0.46, drive: 0.34, tune: 0, echo: 0.28 } },
+];
+
+export function euclidPatchesForKind(kind: EuclidTrackKind): readonly EuclidPatchDef[] {
+  if (kind === "bass") return EUCLID_BASS_PATCHES;
+  if (kind === "arp") return EUCLID_ARP_PATCHES;
+  if (kind === "dub") return EUCLID_DUB_PATCHES;
+  return EUCLID_DRUM_PATCHES;
+}
+
+export function defaultDrumPatchForVoice(drumVoiceIdx: number): string {
+  if (drumVoiceIdx === 0) return "kick_9x9";
+  if (drumVoiceIdx === 1) return "snare_tight";
+  if (drumVoiceIdx === 6) return "clap_9x9";
+  if (drumVoiceIdx === 7) return "hat_closed";
+  if (drumVoiceIdx === 8) return "hat_open";
+  if (drumVoiceIdx === 9) return "perc_cowbell";
+  if (drumVoiceIdx === 2 || drumVoiceIdx === 3 || drumVoiceIdx === 4) return "perc_tom";
+  return "rim_dub";
+}
+
+export function euclidPatchMeta(kind: EuclidTrackKind, patchId?: string, drumVoiceIdx = 0): EuclidPatchDef {
+  const list = euclidPatchesForKind(kind);
+  const target = patchId || (kind === "drum" ? defaultDrumPatchForVoice(drumVoiceIdx) : list[0]!.id);
+  return list.find((p) => p.id === target) ?? list[0]!;
+}
+
+export function applyEuclidPatch(tr: EuclidTrack, patchId: string): void {
+  const meta = euclidPatchMeta(tr.kind, patchId, tr.drumVoiceIdx);
+  tr.synth.patch = meta.id;
+  if (tr.kind === "drum" && meta.drumVoiceIdx !== undefined) {
+    tr.drumVoiceIdx = meta.drumVoiceIdx;
+  }
+  const d = meta.defaults;
+  if (d.cutoff !== undefined) tr.synth.cutoff = d.cutoff;
+  if (d.reso !== undefined) tr.synth.reso = d.reso;
+  if (d.decay !== undefined) tr.synth.decay = d.decay;
+  if (d.drive !== undefined) tr.synth.drive = d.drive;
+  if (d.echo !== undefined) tr.synth.echo = d.echo;
+  if (d.space !== undefined) tr.synth.space = d.space;
+  if (d.tune !== undefined) tr.synth.tune = d.tune;
+  if (d.slide !== undefined) tr.synth.slide = d.slide;
+}
+
+export function randomizeEuclidTrackSound(tr: EuclidTrack): EuclidPatchDef {
+  const list = euclidPatchesForKind(tr.kind);
+  const others = list.filter((p) => p.id !== tr.synth.patch);
+  const next = (others.length ? others : list)[Math.floor(Math.random() * (others.length || list.length))]!;
+  applyEuclidPatch(tr, next.id);
+  // Subtle organic parameter variation around the patch sweet spot
+  const jitter = (v: number, amt: number, lo = 0.08, hi = 0.94) =>
+    Math.round(Math.max(lo, Math.min(hi, v + (Math.random() * 2 - 1) * amt)) * 100) / 100;
+  tr.synth.cutoff = jitter(tr.synth.cutoff, 0.14);
+  tr.synth.reso = jitter(tr.synth.reso, 0.14, 0.1, 0.85);
+  tr.synth.decay = jitter(tr.synth.decay, 0.14, 0.18, 0.92);
+  tr.synth.drive = jitter(tr.synth.drive, 0.14, 0.12, 0.9);
+  return next;
 }
 
 export interface EuclidTrack {
@@ -344,11 +457,18 @@ function mkTrack(init: {
     mute: init.mute ?? false,
     solo: false,
     synth: {
+      patch:
+        init.synth?.patch ??
+        (init.kind === "drum"
+          ? defaultDrumPatchForVoice(init.drumVoiceIdx ?? 0)
+          : euclidPatchesForKind(init.kind)[0]!.id),
       cutoff: init.synth?.cutoff ?? 0.56,
       reso: init.synth?.reso ?? 0.48,
       decay: init.synth?.decay ?? 0.45,
       drive: init.synth?.drive ?? 0.52,
-      echo: init.synth?.echo ?? (init.kind === "bass" ? 0.14 : 0.58),
+      echo: init.synth?.echo ?? (init.kind === "bass" ? 0.14 : init.kind === "drum" ? (init.drumVoiceIdx === 5 || init.drumVoiceIdx === 6 ? 0.25 : 0) : 0.58),
+      space: init.synth?.space ?? (init.kind === "bass" ? 0.18 : init.kind === "drum" ? 0.08 : 0.56),
+      tune: init.synth?.tune ?? 0,
       slide: init.synth?.slide ?? (init.kind === "bass"),
     },
   };
@@ -411,7 +531,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           vel: [0.9, 0.78, 0.95, 0.8, 1.0, 0.92, 0.75, 0.88, 0.84, 0.94, 0.8, 0.72],
           gate: [0.6, 0.55, 1.15, 0.65, 1.25, 0.7, 0.55, 0.8, 0.6, 1.1, 0.65, 0.55],
           level: 0.9,
-          synth: { cutoff: 0.58, reso: 0.62, decay: 0.42, drive: 0.68, echo: 0.16, slide: true },
+          synth: { patch: "acid", cutoff: 0.58, reso: 0.62, decay: 0.42, drive: 0.68, echo: 0.16, space: 0.16, slide: true },
         }),
         mkTrack({
           id: "arp",
@@ -427,7 +547,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           chance: [1, 0.9, 1, 0.85, 1, 0.9, 1, 0.8, 0.95],
           ratchet: [1, 1, 1, 1, 2, 1, 1, 1, 1],
           level: 0.74,
-          synth: { cutoff: 0.64, reso: 0.46, decay: 0.44, drive: 0.28, echo: 0.68, slide: false },
+          synth: { patch: "fm_bell", cutoff: 0.74, reso: 0.34, decay: 0.52, drive: 0.52, echo: 0.68, space: 0.58, slide: false },
         }),
         mkTrack({
           id: "dub",
@@ -440,8 +560,8 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           notes: [0, 0, 0, 0, 0, 3, 0, 0, 4, 0, 0],
           vel: [0.85, 0.8, 0.8, 0.92, 0.8, 0.82, 0.8, 0.8, 0.88, 0.8, 0.8],
           chance: [1, 1, 1, 0.92, 1, 0.85, 1, 1, 0.8, 1, 1],
-          level: 0.66,
-          synth: { cutoff: 0.46, reso: 0.52, decay: 0.58, drive: 0.35, echo: 0.82, slide: false },
+          level: 0.68,
+          synth: { patch: "dub_stab", cutoff: 0.46, reso: 0.52, decay: 0.58, drive: 0.42, echo: 0.84, space: 0.64, slide: false },
         }),
       ],
     }),
@@ -483,7 +603,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           vel: [1, 0.72, 0.96, 0.75, 0.92, 0.8, 0.7, 1.0, 0.85, 0.7, 0.95, 0.82, 1.0, 0.78, 0.88, 0.74],
           gate: [0.65, 0.5, 1.25, 0.55, 1.15, 0.6, 0.5, 1.2, 0.6, 0.5, 1.15, 0.65, 1.3, 0.55, 0.7, 0.5],
           level: 0.95,
-          synth: { cutoff: 0.66, reso: 0.78, decay: 0.36, drive: 0.82, echo: 0.22, slide: true },
+          synth: { patch: "acid", cutoff: 0.66, reso: 0.78, decay: 0.36, drive: 0.82, echo: 0.22, space: 0.14, slide: true },
         }),
         mkTrack({
           id: "arp",
@@ -497,7 +617,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           notes: [0, 2, 4, 6, 7, 4, 2, 0, 5, 4, 2, 1],
           ratchet: [1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 1, 1],
           level: 0.62,
-          synth: { cutoff: 0.7, reso: 0.5, decay: 0.32, drive: 0.4, echo: 0.62, slide: false },
+          synth: { patch: "acid_lead", cutoff: 0.68, reso: 0.64, decay: 0.34, drive: 0.58, echo: 0.62, space: 0.34, slide: false },
         }),
         mkTrack({
           id: "dub",
@@ -508,8 +628,8 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           pulses: 2,
           rotate: 6,
           notes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0],
-          level: 0.55,
-          synth: { cutoff: 0.52, reso: 0.44, decay: 0.48, drive: 0.35, echo: 0.76, slide: false },
+          level: 0.58,
+          synth: { patch: "rave_brass", cutoff: 0.6, reso: 0.44, decay: 0.46, drive: 0.55, echo: 0.72, space: 0.5, slide: false },
         }),
       ],
     }),
@@ -560,7 +680,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           notes: [0, 0, 0, 0, 0, 2, 0, 0, 4, 0, 0, 3, 0, 0, 0, 0],
           gate: makeArray(0.92),
           level: 0.88,
-          synth: { cutoff: 0.34, reso: 0.28, decay: 0.65, drive: 0.42, echo: 0.22, slide: true },
+          synth: { patch: "sub_rumble", cutoff: 0.34, reso: 0.24, decay: 0.68, drive: 0.46, echo: 0.18, space: 0.24, slide: true },
         }),
         mkTrack({
           id: "arp",
@@ -572,8 +692,8 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           rotate: 1,
           notes: [4, 6, 2, 0, 4, 7, 5, 2, 0, 4, 6, 2, 1, 0, 4],
           chance: makeArray(0.75),
-          level: 0.56,
-          synth: { cutoff: 0.48, reso: 0.36, decay: 0.54, drive: 0.2, echo: 0.8, slide: false },
+          level: 0.58,
+          synth: { patch: "analog_keys", cutoff: 0.52, reso: 0.3, decay: 0.58, drive: 0.22, echo: 0.78, space: 0.68, slide: false },
         }),
         mkTrack({
           id: "dub",
@@ -586,7 +706,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           notes: [0, 0, 0, 0, 0, 0, 3, 0, 0, 4, 0],
           vel: [0.85, 0.75, 0.95, 0.8, 0.8, 0.8, 0.88, 0.8, 0.8, 0.84, 0.8],
           level: 0.84,
-          synth: { cutoff: 0.44, reso: 0.56, decay: 0.62, drive: 0.38, echo: 0.9, slide: false },
+          synth: { patch: "dub_stab", cutoff: 0.44, reso: 0.56, decay: 0.62, drive: 0.42, echo: 0.9, space: 0.72, slide: false },
         }),
       ],
     }),
@@ -617,7 +737,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           rotate: 0,
           notes: [0, 0, 7, 0, 0, 5, 0, 4, 2, 2, 7, 2, 3, 3, 5, 4],
           level: 0.86,
-          synth: { cutoff: 0.46, reso: 0.34, decay: 0.48, drive: 0.45, echo: 0.14, slide: true },
+          synth: { patch: "reese", cutoff: 0.48, reso: 0.32, decay: 0.62, drive: 0.5, echo: 0.16, space: 0.38, slide: true },
         }),
         mkTrack({
           id: "arp",
@@ -630,7 +750,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           notes: [0, 2, 4, 7, 4, 2, 5, 4, 2, 6, 4, 2],
           vel: [0.95, 0.72, 0.85, 0.96, 0.75, 0.82, 0.92, 0.74, 0.85, 0.94, 0.76, 0.8],
           level: 0.82,
-          synth: { cutoff: 0.68, reso: 0.42, decay: 0.52, drive: 0.22, echo: 0.74, slide: false },
+          synth: { patch: "supersaw", cutoff: 0.68, reso: 0.36, decay: 0.52, drive: 0.36, echo: 0.7, space: 0.66, slide: false },
         }),
         mkTrack({
           id: "dub",
@@ -641,8 +761,8 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           pulses: 2,
           rotate: 0,
           notes: [0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0],
-          level: 0.68,
-          synth: { cutoff: 0.5, reso: 0.36, decay: 0.68, drive: 0.25, echo: 0.78, slide: false },
+          level: 0.7,
+          synth: { patch: "lush_pad", cutoff: 0.52, reso: 0.28, decay: 0.86, drive: 0.24, echo: 0.68, space: 0.84, slide: false },
         }),
       ],
     }),
@@ -684,7 +804,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           notes: [0, 2, 4, 0, 6],
           gate: [0.85, 0.7, 1.15, 0.7, 0.65],
           level: 0.92,
-          synth: { cutoff: 0.52, reso: 0.45, decay: 0.55, drive: 0.62, echo: 0.12, slide: true },
+          synth: { patch: "fm_bass", cutoff: 0.56, reso: 0.34, decay: 0.46, drive: 0.72, echo: 0.16, space: 0.2, slide: false },
         }),
         mkTrack({
           id: "arp",
@@ -695,8 +815,8 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           pulses: 4,
           rotate: 1,
           notes: [4, 2, 6, 7, 4, 2, 0],
-          level: 0.7,
-          synth: { cutoff: 0.62, reso: 0.44, decay: 0.38, drive: 0.3, echo: 0.65, slide: false },
+          level: 0.72,
+          synth: { patch: "marimba", cutoff: 0.72, reso: 0.22, decay: 0.38, drive: 0.28, echo: 0.6, space: 0.48, slide: false },
         }),
         mkTrack({
           id: "dub",
@@ -708,7 +828,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           rotate: 2,
           notes: [0, 0, 2, 0, 0, 4, 0],
           level: 0.72,
-          synth: { cutoff: 0.48, reso: 0.5, decay: 0.56, drive: 0.36, echo: 0.76, slide: false },
+          synth: { patch: "organ_stab", cutoff: 0.74, reso: 0.24, decay: 0.42, drive: 0.36, echo: 0.62, space: 0.5, slide: false },
         }),
       ],
     }),

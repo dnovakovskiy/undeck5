@@ -40,6 +40,32 @@ test("Euclid tab renders 7 tracks, plays audio, and updates polymeters + scale +
   expect(afterNotes.length).toBeGreaterThan(0);
   expect(afterNotes).not.toEqual(beforeNotes);
 
+  // Verify synth patch selector, next/prev arrows, octave stepper, and randomize sound across tracks.
+  await expect(page.locator("#eu-patch-select")).toHaveValue("acid");
+  await page.locator("#eu-patch-select").selectOption("reese");
+  await expect(bassRow.locator(".eu-ttag")).toHaveText("REESE");
+  await page.locator("#eu-patch-next").click();
+  await expect(page.locator("#eu-patch-select")).toHaveValue("sh_pluck");
+  await page.locator("#eu-oct-up").click();
+  await expect(page.locator("#eu-oct-out")).toHaveText("Oct 3");
+  await page.locator("#eu-sound-rand").click();
+
+  // Switch to Hypnotic Arp and Dub Chord and pick new synth models while running.
+  await page.locator('.eu-row[data-eu-track="arp"] .eu-track-btn').click();
+  await expect(page.locator("#eu-patch-select")).toHaveValue("fm_bell");
+  await page.locator("#eu-patch-select").selectOption("supersaw");
+  await expect(page.locator('.eu-row[data-eu-track="arp"] .eu-ttag')).toHaveText("SSAW");
+
+  await page.locator('.eu-row[data-eu-track="dub"] .eu-track-btn').click();
+  await page.locator("#eu-patch-select").selectOption("lush_pad");
+  await expect(page.locator('.eu-row[data-eu-track="dub"] .eu-ttag')).toHaveText("PAD");
+
+  // Switch to Kick drum row and verify drum patch + Tune slider exist.
+  await page.locator('.eu-row[data-eu-track="kick"] .eu-track-btn').click();
+  await page.locator("#eu-patch-select").selectOption("kick_hard");
+  await expect(page.locator("#eu-k-tune")).toBeVisible();
+  await expect.poll(() => peakDb(page), { timeout: 10_000 }).toBeGreaterThan(-35);
+
   // Switch preset and hit Mutate melody without errors.
   await page.locator("#eu-preset").selectOption("acid-warehouse");
   await page.locator("#eu-mutate").click();

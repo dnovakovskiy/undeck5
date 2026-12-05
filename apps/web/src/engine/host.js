@@ -40,6 +40,32 @@ function softClip(x) {
   return (x * (27 + x2)) / (27 + 9 * x2);
 }
 
+/** Polynomial band-limited step correction for clean alias-free saw & pulse oscillators. */
+function polyBlep(t, dt) {
+  if (t < dt) {
+    const u = t / dt;
+    return u + u - u * u - 1;
+  }
+  if (t > 1 - dt) {
+    const u = (t - 1) / dt;
+    return u * u + u + u + 1;
+  }
+  return 0;
+}
+
+function blepSaw(p, dt) {
+  return 2 * p - 1 - polyBlep(p, dt);
+}
+
+function blepPulse(p, dt, pw) {
+  let y = p < pw ? 1 : -1;
+  y += polyBlep(p, dt);
+  let p2 = p - pw;
+  if (p2 < 0) p2 += 1;
+  y -= polyBlep(p2, dt);
+  return y;
+}
+
 /** 2nd-order Butterworth TPT SVF state: 2 floats [ic1, ic2]. */
 function svfCoeffs(fc, sr, r2) {
   const g = Math.tan((Math.PI * clamp(fc, 20, sr * 0.46)) / sr);
@@ -296,11 +322,15 @@ export class EngineHost {
     }
     this.euBass = {
       active: false,
+      patch: "acid",
       phase: 0,
+      phase2: 0.17,
       subPhase: 0,
-      freq: 55,
-      targetFreq: 55,
+      modPhase: 0,
+      freq: 87,
+      targetFreq: 87,
       slide: true,
+      atk: 0,
       env: 0,
       fEnv: 0,
       gateLeft: 0,
@@ -310,15 +340,21 @@ export class EngineHost {
       decay: 0.42,
       drive: 0.65,
       echo: 0.15,
+      space: 0.16,
       svf: new Float64Array(2),
+      svfR: new Float64Array(2),
     };
     this.euArpPool = [];
     for (let k = 0; k < 6; k++) {
       this.euArpPool.push({
         active: false,
+        patch: "hypno_pluck",
         phaseA: 0,
         phaseB: 0,
+        phaseC: 0,
+        modPhase: 0,
         freq: 220,
+        atk: 0,
         env: 0,
         fEnv: 0,
         gateLeft: 0,
@@ -329,6 +365,7 @@ export class EngineHost {
         decay: 0.42,
         drive: 0.25,
         echo: 0.65,
+        space: 0.45,
         svfL: new Float64Array(2),
         svfR: new Float64Array(2),
       });
@@ -337,12 +374,17 @@ export class EngineHost {
     for (let k = 0; k < 3; k++) {
       this.euDubPool.push({
         active: false,
+        patch: "dub_stab",
         p0: 0,
         p1: 0,
         p2: 0,
+        p0b: 0.21,
+        p1b: 0.53,
+        p2b: 0.77,
         f0: 220,
         f1: 261.6,
         f2: 329.6,
+        atk: 0,
         env: 0,
         fEnv: 0,
         vel: 0.8,
@@ -351,6 +393,7 @@ export class EngineHost {
         decay: 0.56,
         drive: 0.35,
         echo: 0.82,
+        space: 0.64,
         svfL: new Float64Array(2),
         svfR: new Float64Array(2),
       });
@@ -359,12 +402,17 @@ export class EngineHost {
     for (let k = 0; k < 12; k++) {
       this.euDrumPool.push({
         active: false,
+        patch: "kick_9x9",
         voiceIdx: 0,
         age: 0,
         dur: 0,
         phase1: 0,
         phase2: 0,
+        phase3: 0,
         vel: 0,
+        pitchRate: 1,
+        drive: 0.5,
+        echo: 0,
         lp: 0,
         bp: 0,
         wavPos: 0,
@@ -378,6 +426,22 @@ export class EngineHost {
     this.euEchoPos = 0;
     this.euEchoLpL = 0;
     this.euEchoLpR = 0;
+    // Stereo Juno-style modulated chorus (2048-sample ring)
+    this.euChorusLen = 2048;
+    this.euChorusL = new Float32Array(this.euChorusLen);
+    this.euChorusR = new Float32Array(this.euChorusLen);
+    this.euChorusPos = 0;
+    this.euChorusLfo = 0;
+    // 4-comb dark stereo club reverb (zero-GC pre-allocated combs)
+    const revLens = [
+      Math.max(256, Math.round(sampleRate * 0.0297)),
+      Math.max(256, Math.round(sampleRate * 0.0371)),
+      Math.max(256, Math.round(sampleRate * 0.0439)),
+      Math.max(256, Math.round(sampleRate * 0.0533)),
+    ];
+    this.euRevBufs = revLens.map((n) => new Float32Array(n));
+    this.euRevPos = new Int32Array(4);
+    this.euRevLp = new Float32Array(4);
     this.euTailFrames = 0;
     this.euSampleOut = new Float32Array(2);
 
@@ -568,6 +632,9 @@ export class EngineHost {
 
   fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth) {
     const sr = this.sampleRate;
+    const patch = (synth && synth.patch) || "";
+    const tuneSt = synth && Number.isFinite(+synth.tune) ? clamp(+synth.tune, -12, 12) : 0;
+    const pitchRate = Math.pow(2, tuneSt / 12);
     if (kind === "drum") {
       let slot = null;
       let oldest = -1;
@@ -583,59 +650,101 @@ export class EngineHost {
         }
       }
       // Choke open hat when closed hat hits
-      if (drumVoiceIdx === 7) {
+      if (drumVoiceIdx === 7 || patch === "hat_closed") {
         for (let k = 0; k < this.euDrumPool.length; k++) {
-          if (this.euDrumPool[k].active && this.euDrumPool[k].voiceIdx === 8) {
-            this.euDrumPool[k].active = false;
+          const other = this.euDrumPool[k];
+          if (other.active && (other.voiceIdx === 8 || other.patch === "hat_open")) {
+            other.active = false;
           }
         }
       }
       const bank = this.customSamples[drumVoiceIdx];
+      const dec = synth && Number.isFinite(+synth.decay) ? clamp(+synth.decay, 0.08, 1) : 0.48;
       slot.active = true;
+      slot.patch =
+        patch ||
+        (drumVoiceIdx === 0
+          ? "kick_9x9"
+          : drumVoiceIdx === 1
+            ? "snare_tight"
+            : drumVoiceIdx === 6
+              ? "clap_9x9"
+              : drumVoiceIdx === 7
+                ? "hat_closed"
+                : drumVoiceIdx === 8
+                  ? "hat_open"
+                  : drumVoiceIdx === 9
+                    ? "perc_cowbell"
+                    : "rim_dub");
       slot.voiceIdx = drumVoiceIdx;
       slot.age = 0;
       slot.phase1 = 0;
       slot.phase2 = 0;
+      slot.phase3 = 0;
       slot.vel = vel;
+      slot.pitchRate = pitchRate;
+      slot.drive = synth && Number.isFinite(+synth.drive) ? clamp(+synth.drive, 0, 1) : 0.45;
+      slot.echo =
+        synth && Number.isFinite(+synth.echo)
+          ? clamp(+synth.echo, 0, 1)
+          : drumVoiceIdx === 5 || drumVoiceIdx === 6
+            ? 0.25
+            : 0;
       slot.lp = 0;
       slot.bp = 0;
       slot.wavPos = 0;
-      slot.wavRate = 1;
+      slot.wavRate = pitchRate;
       if (bank && bank.pcm && bank.pcm.length) {
         slot.useWav = true;
-        slot.dur = Math.min(bank.pcm.length, Math.round(sr * 1.4));
+        slot.dur = Math.min(bank.pcm.length, Math.round(sr * (0.14 + dec * 1.25)));
       } else {
         slot.useWav = false;
-        const durSec =
-          drumVoiceIdx === 0 ? 0.34 : drumVoiceIdx === 7 ? 0.065 : drumVoiceIdx === 8 ? 0.3 : drumVoiceIdx === 5 ? 0.055 : 0.17;
-        slot.dur = Math.max(64, Math.round(durSec * sr));
+        let baseDur = 0.22;
+        if (slot.patch === "kick_9x9") baseDur = 0.16 + dec * 0.44;
+        else if (slot.patch === "kick_sub") baseDur = 0.28 + dec * 0.68;
+        else if (slot.patch === "kick_hard") baseDur = 0.2 + dec * 0.54;
+        else if (slot.patch === "clap_9x9") baseDur = 0.12 + dec * 0.34;
+        else if (slot.patch === "snare_tight") baseDur = 0.1 + dec * 0.3;
+        else if (slot.patch === "hat_closed") baseDur = 0.03 + dec * 0.14;
+        else if (slot.patch === "hat_open") baseDur = 0.16 + dec * 0.56;
+        else if (slot.patch === "shaker") baseDur = 0.045 + dec * 0.14;
+        else if (slot.patch === "perc_tom") baseDur = 0.14 + dec * 0.42;
+        else if (slot.patch === "perc_cowbell") baseDur = 0.14 + dec * 0.38;
+        else if (slot.patch === "perc_fm") baseDur = 0.08 + dec * 0.3;
+        else baseDur = 0.04 + dec * 0.18;
+        slot.dur = Math.max(64, Math.round(baseDur * sr));
       }
       return;
     }
 
-    const hz = 440 * Math.pow(2, (midi - 69) / 12);
+    const hz = 440 * Math.pow(2, (midi - 69) / 12) * pitchRate;
     if (kind === "bass") {
       const b = this.euBass;
+      const bPatch = patch || "acid";
       const doSlide = b.active && b.env > 0.08 && ((synth && synth.slide) || b.gateLeft > 0);
+      b.patch = bPatch;
       b.targetFreq = hz;
       if (!doSlide) {
         b.freq = hz;
+        b.atk = 0;
         b.fEnv = 1.0;
-        b.env = Math.max(b.env, 0.95);
+        b.env = 1.0;
       } else {
-        b.fEnv = Math.max(b.fEnv, 0.65);
-        b.env = Math.max(b.env, 0.9);
+        b.atk = 1.0;
+        b.fEnv = Math.max(b.fEnv, 0.68);
+        b.env = Math.max(b.env, 0.92);
       }
       b.active = true;
       b.slide = synth ? synth.slide !== false : true;
       b.gateLeft = gateFrames;
       b.vel = vel;
       if (synth) {
-        b.cutoff = clamp(+synth.cutoff || 0.58, 0.05, 1);
-        b.reso = clamp(+synth.reso || 0.55, 0, 0.95);
+        b.cutoff = clamp(+synth.cutoff || 0.56, 0.05, 1);
+        b.reso = clamp(+synth.reso || 0.55, 0, 0.94);
         b.decay = clamp(+synth.decay || 0.42, 0.08, 1);
-        b.drive = clamp(+synth.drive || 0.6, 0, 1);
+        b.drive = clamp(+synth.drive || 0.58, 0, 1);
         b.echo = clamp(+synth.echo || 0.14, 0, 1);
+        b.space = clamp(synth.space !== undefined ? +synth.space : 0.18, 0, 1);
       }
       return;
     }
@@ -655,9 +764,13 @@ export class EngineHost {
         }
       }
       slot.active = true;
+      slot.patch = patch || "hypno_pluck";
       slot.phaseA = 0;
       slot.phaseB = 0.23;
+      slot.phaseC = 0.57;
+      slot.modPhase = 0;
       slot.freq = hz;
+      slot.atk = 0;
       slot.env = 1.0;
       slot.fEnv = 1.0;
       slot.gateLeft = gateFrames;
@@ -669,10 +782,11 @@ export class EngineHost {
       slot.svfR[1] = 0;
       if (synth) {
         slot.cutoff = clamp(+synth.cutoff || 0.64, 0.05, 1);
-        slot.reso = clamp(+synth.reso || 0.45, 0, 0.92);
+        slot.reso = clamp(+synth.reso || 0.42, 0, 0.92);
         slot.decay = clamp(+synth.decay || 0.44, 0.08, 1);
-        slot.drive = clamp(+synth.drive || 0.28, 0, 1);
-        slot.echo = clamp(+synth.echo || 0.65, 0, 1);
+        slot.drive = clamp(+synth.drive || 0.3, 0, 1);
+        slot.echo = clamp(+synth.echo || 0.62, 0, 1);
+        slot.space = clamp(synth.space !== undefined ? +synth.space : 0.5, 0, 1);
       }
       return;
     }
@@ -692,12 +806,17 @@ export class EngineHost {
         }
       }
       slot.active = true;
+      slot.patch = patch || "dub_stab";
       slot.p0 = 0;
       slot.p1 = 0.17;
       slot.p2 = 0.41;
-      slot.f0 = 440 * Math.pow(2, (c0 - 69) / 12);
-      slot.f1 = 440 * Math.pow(2, (c1 - 69) / 12);
-      slot.f2 = 440 * Math.pow(2, (c2 - 69) / 12);
+      slot.p0b = 0.29;
+      slot.p1b = 0.63;
+      slot.p2b = 0.83;
+      slot.f0 = 440 * Math.pow(2, (c0 - 69) / 12) * pitchRate;
+      slot.f1 = 440 * Math.pow(2, (c1 - 69) / 12) * pitchRate;
+      slot.f2 = 440 * Math.pow(2, (c2 - 69) / 12) * pitchRate;
+      slot.atk = 0;
       slot.env = 1.0;
       slot.fEnv = 1.0;
       slot.vel = vel;
@@ -707,10 +826,11 @@ export class EngineHost {
       slot.svfR[1] = 0;
       if (synth) {
         slot.cutoff = clamp(+synth.cutoff || 0.46, 0.05, 1);
-        slot.reso = clamp(+synth.reso || 0.5, 0, 0.9);
+        slot.reso = clamp(+synth.reso || 0.48, 0, 0.9);
         slot.decay = clamp(+synth.decay || 0.56, 0.1, 1);
-        slot.drive = clamp(+synth.drive || 0.35, 0, 1);
+        slot.drive = clamp(+synth.drive || 0.38, 0, 1);
         slot.echo = clamp(+synth.echo || 0.82, 0, 1);
+        slot.space = clamp(synth.space !== undefined ? +synth.space : 0.64, 0, 1);
       }
     }
   }
@@ -738,8 +858,15 @@ export class EngineHost {
     let sumR = 0;
     let echoSendL = 0;
     let echoSendR = 0;
+    let spaceSendL = 0;
+    let spaceSendR = 0;
 
-    // 1. Euclid Drum Pool (WAV if user loaded NI samples, else tight synthesized drums)
+    // Advance chorus LFO (0.55 Hz stereo modulation)
+    this.euChorusLfo += 0.55 / sr;
+    if (this.euChorusLfo >= 1) this.euChorusLfo -= 1;
+    const lfoSin = Math.sin(this.euChorusLfo * TWO_PI);
+
+    // 1. Euclid Drum Pool (loaded NI/WAV sample or 13 studio club drum models)
     for (let k = 0; k < this.euDrumPool.length; k++) {
       const v = this.euDrumPool[k];
       if (!v.active) continue;
@@ -748,6 +875,7 @@ export class EngineHost {
         continue;
       }
       let s = 0;
+      const u = v.age / v.dur;
       if (v.useWav) {
         const bank = this.customSamples[v.voiceIdx];
         if (!bank || !bank.pcm) {
@@ -760,165 +888,405 @@ export class EngineHost {
           continue;
         }
         const frac = v.wavPos - i0;
-        s = (bank.pcm[i0] * (1 - frac) + bank.pcm[i0 + 1] * frac) * v.vel * 0.92;
+        const fadeOut = u > 0.85 ? (1 - u) / 0.15 : 1;
+        const raw = (bank.pcm[i0] * (1 - frac) + bank.pcm[i0 + 1] * frac) * fadeOut;
+        s = softClip(raw * (1 + v.drive * 0.9)) * v.vel * 0.92;
         v.wavPos += v.wavRate;
       } else {
-        const u = v.age / v.dur;
-        const env = Math.pow(1 - u, 2.2);
-        const id = v.voiceIdx;
-        if (id === 0) {
-          // Punchy 9O9-style techno kick
-          const f = 46 + 155 * Math.exp(-u * 18);
+        const p = v.patch;
+        const pr = v.pitchRate;
+        if (p === "kick_9x9" || p === "kick_sub" || p === "kick_hard") {
+          const fBase = (p === "kick_sub" ? 39 : p === "kick_hard" ? 45 : 48) * pr;
+          const fSweep = (p === "kick_sub" ? 95 : p === "kick_hard" ? 210 : 175) * pr;
+          const sweepK = p === "kick_sub" ? 13 : p === "kick_hard" ? 22 : 19;
+          const f = fBase + fSweep * Math.exp(-u * sweepK);
           v.phase1 += (TWO_PI * f) / sr;
-          const click = u < 0.02 ? (1 - u / 0.02) * this.nextNoise() * 0.25 : 0;
-          s = softClip((Math.sin(v.phase1) * 1.35 + click) * env) * v.vel * 0.78;
-        } else if (id === 1 || id === 6) {
-          // Snappy clap / snare
+          const click = u < 0.018 ? (1 - u / 0.018) * this.nextNoise() * (p === "kick_sub" ? 0.12 : 0.34) : 0;
+          const env = Math.pow(1 - u, p === "kick_sub" ? 1.55 : 2.05);
+          const drv = (p === "kick_hard" ? 2.2 : 1.25) + v.drive * (p === "kick_hard" ? 2.6 : 1.2);
+          let body = Math.sin(v.phase1) * env + click;
+          if (p === "kick_hard") {
+            // Subtle warehouse rumble harmonic
+            const rumble = (this.nextNoise() * 0.35 + Math.sin(v.phase1 * 0.5) * 0.5) * Math.exp(-u * 4.5);
+            v.lp += 0.04 * (rumble - v.lp);
+            body += v.lp * 0.55;
+          }
+          s = softClip(body * drv) * v.vel * 0.82;
+        } else if (p === "clap_9x9") {
+          const tMs = (v.age * 1000) / sr;
           const n = this.nextNoise();
-          v.lp += 0.26 * (n - v.lp);
+          v.lp += 0.22 * (n - v.lp);
           const hp = n - v.lp;
-          const burst = id === 6 && u < 0.14 ? (Math.sin(u * 90) > 0 ? 1 : 0.35) : 1;
-          v.phase1 += (TWO_PI * 195) / sr;
-          const body = id === 1 ? Math.sin(v.phase1) * Math.exp(-u * 12) * 0.45 : 0;
-          s = (hp * burst * 0.65 + body) * env * v.vel * 0.66;
-        } else if (id === 7 || id === 8) {
-          // Crisp metallic hi-hat
+          v.bp += 0.36 * (hp - v.bp);
+          let burst = 0;
+          if (tMs < 9) burst = Math.exp(-tMs * 0.25);
+          else if (tMs < 19) burst = Math.exp(-(tMs - 9) * 0.25);
+          else if (tMs < 29) burst = Math.exp(-(tMs - 19) * 0.25);
+          const tail = tMs >= 22 ? Math.pow(1 - u, 2.3) * 0.85 : 0;
+          s = softClip(v.bp * (burst * 1.15 + tail) * (1.2 + v.drive)) * v.vel * 0.72;
+        } else if (p === "snare_tight") {
           const n = this.nextNoise();
-          v.lp += 0.55 * (n - v.lp);
+          v.lp += 0.28 * (n - v.lp);
+          const wire = (n - v.lp) * Math.pow(1 - u, 2.2) * 0.72;
+          v.phase1 += (TWO_PI * (185 + 95 * Math.exp(-u * 26)) * pr) / sr;
+          v.phase2 += (TWO_PI * 330 * pr) / sr;
+          const body = (Math.sin(v.phase1) * 0.65 + Math.sin(v.phase2) * 0.28) * Math.exp(-u * 14);
+          s = softClip((body + wire) * (1.1 + v.drive * 1.1)) * v.vel * 0.72;
+        } else if (p === "hat_closed" || p === "hat_open") {
+          const n = this.nextNoise();
+          v.lp += 0.62 * (n - v.lp);
           const hp = n - v.lp;
-          v.phase1 += (TWO_PI * 5240) / sr;
-          v.phase2 += (TWO_PI * 7860) / sr;
-          const metal = (v.phase1 % TWO_PI < Math.PI ? 1 : -1) * 0.25 + (v.phase2 % TWO_PI < Math.PI ? 1 : -1) * 0.25;
-          s = (hp * 0.72 + metal * 0.28) * Math.pow(1 - u, id === 7 ? 3.2 : 1.7) * v.vel * 0.48;
+          v.phase1 += (TWO_PI * 4180 * pr) / sr;
+          v.phase2 += (TWO_PI * 6310 * pr) / sr;
+          v.phase3 += (TWO_PI * 8420 * pr) / sr;
+          const m1 = v.phase1 % TWO_PI < Math.PI ? 1 : -1;
+          const m2 = v.phase2 % TWO_PI < Math.PI ? 1 : -1;
+          const m3 = v.phase3 % TWO_PI < Math.PI ? 1 : -1;
+          const metal = (m1 * m2 + m3 * 0.7) * 0.24;
+          const env = Math.pow(1 - u, p === "hat_closed" ? 3.2 : 1.65);
+          s = softClip((hp * 0.7 + metal) * (1 + v.drive * 0.6)) * env * v.vel * 0.5;
+        } else if (p === "shaker") {
+          const n = this.nextNoise();
+          v.lp += 0.45 * (n - v.lp);
+          const hp = n - v.lp;
+          const env = Math.sin(Math.min(1, u * 4.5) * Math.PI * 0.5) * Math.pow(1 - u, 2.0);
+          s = hp * env * v.vel * 0.52;
+        } else if (p === "perc_tom") {
+          const f = (96 + 135 * Math.exp(-u * 10)) * pr;
+          v.phase1 += (TWO_PI * f) / sr;
+          const env = Math.pow(1 - u, 1.9);
+          s = softClip(Math.sin(v.phase1) * (1.2 + v.drive * 1.2)) * env * v.vel * 0.68;
+        } else if (p === "perc_cowbell") {
+          v.phase1 += (TWO_PI * 540 * pr) / sr;
+          v.phase2 += (TWO_PI * 800 * pr) / sr;
+          const sq = (v.phase1 % TWO_PI < Math.PI ? 0.5 : -0.5) + (v.phase2 % TWO_PI < Math.PI ? 0.5 : -0.5);
+          v.lp += 0.22 * (sq - v.lp);
+          const bp = v.lp - v.bp;
+          v.bp += 0.08 * (v.lp - v.bp);
+          const env = Math.exp(-u * 6.5) * 0.6 + Math.pow(1 - u, 2.2) * 0.4;
+          s = softClip(bp * (1.5 + v.drive)) * env * v.vel * 0.64;
+        } else if (p === "perc_fm") {
+          const f = 220 * pr;
+          v.phase2 += (TWO_PI * f * 2.71) / sr;
+          const modIdx = (1.5 + v.drive * 4.5) * Math.exp(-u * 11);
+          v.phase1 += (TWO_PI * (f + 160 * Math.exp(-u * 18) * pr)) / sr;
+          const env = Math.pow(1 - u, 2.6);
+          s = softClip(Math.sin(v.phase1 + modIdx * Math.sin(v.phase2)) * 1.3) * env * v.vel * 0.62;
+        } else if (p === "perc_wood") {
+          const f = (620 + 180 * Math.exp(-u * 35)) * pr;
+          v.phase1 += (TWO_PI * f) / sr;
+          v.phase2 += (TWO_PI * f * 2.38) / sr;
+          s = (Math.sin(v.phase1) * 0.72 + Math.sin(v.phase2) * 0.28) * Math.pow(1 - u, 3.4) * v.vel * 0.64;
         } else {
-          // Woody rim / perc
-          v.phase1 += (TWO_PI * 460) / sr;
-          v.phase2 += (TWO_PI * 1680) / sr;
-          s = (Math.sin(v.phase1) * 0.6 + Math.sin(v.phase2) * 0.4) * Math.pow(1 - u, 3.0) * v.vel * 0.58;
+          // rim_dub
+          v.phase1 += (TWO_PI * 440 * pr) / sr;
+          v.phase2 += (TWO_PI * 1640 * pr) / sr;
+          const click = u < 0.06 ? this.nextNoise() * 0.35 : 0;
+          s = softClip((Math.sin(v.phase1) * 0.62 + Math.sin(v.phase2) * 0.38 + click) * (1.1 + v.drive * 0.9)) * Math.pow(1 - u, 3.0) * v.vel * 0.64;
         }
       }
       sumL += s;
       sumR += s;
-      if (v.voiceIdx === 5 || v.voiceIdx === 6) {
-        echoSendL += s * 0.28;
-        echoSendR += s * 0.18;
+      if (v.echo > 0.02) {
+        echoSendL += s * v.echo * 0.65;
+        echoSendR += s * v.echo * 0.5;
       }
       v.age++;
     }
 
-    // 2. Mono Acid / Sub Bass Synth
+    // 2. Mono Bass Synth (6 selectable engines: acid, sub_rumble, fm_bass, reese, sh_pluck, house_organ)
     const b = this.euBass;
     if (b.active) {
+      if (b.atk < 1) b.atk = Math.min(1, b.atk + 1 / (sr * 0.003));
       if (b.gateLeft > 0) {
         b.gateLeft--;
       } else {
-        b.env *= Math.exp(-1 / ((0.035 + b.decay * 0.22) * sr));
+        b.env *= Math.exp(-1 / ((0.035 + b.decay * 0.28) * sr));
       }
-      b.fEnv *= Math.exp(-1 / ((0.025 + b.decay * 0.26) * sr));
+      b.fEnv *= Math.exp(-1 / ((0.022 + b.decay * 0.28) * sr));
       if (b.env < 1e-4 && b.gateLeft <= 0) {
         b.active = false;
       } else {
-        const glideCoeff = b.slide ? 0.0035 : 0.18;
+        const glideCoeff = b.slide ? 0.0038 : 0.22;
         b.freq += (b.targetFreq - b.freq) * glideCoeff;
-        b.phase += b.freq / sr;
+        const dt = b.freq / sr;
+        b.phase += dt;
         if (b.phase >= 1) b.phase -= 1;
-        b.subPhase += (b.freq * 0.5) / sr;
+        b.subPhase += dt * 0.5;
         if (b.subPhase >= 1) b.subPhase -= 1;
 
-        const saw = 2 * b.phase - 1;
-        const sqr = b.phase < 0.5 ? 0.6 : -0.6;
-        const sub = Math.sin(b.subPhase * TWO_PI);
-        const osc = saw * 0.62 + sqr * 0.2 + sub * 0.42;
+        const bp = b.patch;
+        let oscL = 0;
+        let oscR = 0;
+        if (bp === "sub_rumble") {
+          const punchDt = dt * (1 + 0.45 * b.fEnv * b.fEnv * b.fEnv);
+          b.phase2 += punchDt;
+          if (b.phase2 >= 1) b.phase2 -= 1;
+          const tri = 1 - 4 * Math.abs(b.phase - 0.5);
+          oscL = Math.sin(b.phase2 * TWO_PI) * 0.72 + Math.sin(b.subPhase * TWO_PI) * 0.52 + tri * 0.28;
+          oscR = oscL;
+        } else if (bp === "fm_bass") {
+          b.modPhase += dt * 2.0;
+          if (b.modPhase >= 1) b.modPhase -= 1;
+          const modIdx = (0.8 + b.drive * 4.2) * (0.25 + b.fEnv * 0.95);
+          const fm = Math.sin(b.phase * TWO_PI + modIdx * Math.sin(b.modPhase * TWO_PI));
+          oscL = fm * 0.74 + Math.sin(b.subPhase * TWO_PI) * 0.42;
+          oscR = oscL;
+        } else if (bp === "reese") {
+          const dtA = (b.freq * 0.9935) / sr;
+          const dtB = (b.freq * 1.0065) / sr;
+          b.phase2 += dtB;
+          if (b.phase2 >= 1) b.phase2 -= 1;
+          const sA = blepSaw(b.phase, dtA);
+          const sB = blepSaw(b.phase2, dtB);
+          const sub = Math.sin(b.subPhase * TWO_PI) * 0.45;
+          oscL = sA * 0.55 + sB * 0.35 + sub;
+          oscR = sB * 0.55 + sA * 0.35 + sub;
+        } else if (bp === "sh_pluck") {
+          const pul = blepPulse(b.phase, dt, 0.28 + 0.16 * b.fEnv);
+          const subSq = blepPulse(b.subPhase, dt * 0.5, 0.5) * 0.46;
+          oscL = pul * 0.6 + subSq;
+          oscR = oscL;
+        } else if (bp === "house_organ") {
+          const p1 = Math.sin(b.phase * TWO_PI);
+          const p2 = Math.sin(b.phase * 2 * TWO_PI) * 0.65;
+          const p3 = Math.sin(b.phase * 3 * TWO_PI) * (0.42 + 0.3 * b.fEnv);
+          const click = Math.sin(b.phase * 6 * TWO_PI) * b.fEnv * b.fEnv * 0.38;
+          oscL = (p1 + p2 + p3 + click) * 0.58;
+          oscR = oscL;
+        } else {
+          // acid: band-limited saw + resonant pulse + sub anchor
+          const saw = blepSaw(b.phase, dt);
+          const sqr = blepPulse(b.phase, dt, 0.5) * 0.22;
+          const sub = Math.sin(b.subPhase * TWO_PI) * 0.38;
+          oscL = saw * 0.64 + sqr + sub;
+          oscR = oscL;
+        }
 
-        const fc = clamp(70 * Math.pow(48, b.cutoff) + b.fEnv * (800 + b.cutoff * 3600), 65, sr * 0.42);
-        const r2 = clamp(1.38 - b.reso * 1.16, 0.18, 1.38);
+        const fc = clamp(68 * Math.pow(52, b.cutoff) + b.fEnv * (750 + b.cutoff * 3800), 60, sr * 0.42);
+        const r2 = clamp(1.38 - b.reso * 1.18, 0.16, 1.38);
         const c = svfCoeffs(fc, sr, r2);
-        const st = b.svf;
-        const v3 = osc - st[1];
-        const v1 = c[0] * st[0] + c[1] * v3;
-        const v2 = st[1] + c[1] * st[0] + c[2] * v3;
-        st[0] = 2 * v1 - st[0];
-        st[1] = 2 * v2 - st[1];
-        const driven = softClip(v2 * (1.1 + b.drive * 2.4)) * b.env * b.vel * 0.52;
-        sumL += driven;
-        sumR += driven;
+        const stL = b.svf;
+        const v3L = oscL - stL[1];
+        const v1L = c[0] * stL[0] + c[1] * v3L;
+        const v2L = stL[1] + c[1] * stL[0] + c[2] * v3L;
+        stL[0] = 2 * v1L - stL[0];
+        stL[1] = 2 * v2L - stL[1];
+
+        let outL = v2L;
+        let outR = v2L;
+        if (bp === "reese") {
+          const stR = b.svfR;
+          const v3R = oscR - stR[1];
+          const v1R = c[0] * stR[0] + c[1] * v3R;
+          const v2R = stR[1] + c[1] * stR[0] + c[2] * v3R;
+          stR[0] = 2 * v1R - stR[0];
+          stR[1] = 2 * v2R - stR[1];
+          outR = v2R;
+        }
+        const drvGain = 1.12 + b.drive * 2.2;
+        const amp = b.atk * b.env * b.vel * 0.52;
+        const dL = softClip(outL * drvGain) * amp;
+        const dR = softClip(outR * drvGain) * amp;
+        sumL += dL;
+        sumR += dR;
         if (b.echo > 0.02) {
-          echoSendL += driven * b.echo * 0.45;
-          echoSendR += driven * b.echo * 0.35;
+          echoSendL += dL * b.echo * 0.45;
+          echoSendR += dR * b.echo * 0.35;
+        }
+        if (b.space > 0.02) {
+          spaceSendL += dL * b.space * 0.35;
+          spaceSendR += dR * b.space * 0.35;
         }
       }
     }
 
-    // 3. Poly Hypnotic Arp / Pluck Synth (6 voices, stereo detune)
+    // 3. Poly Arp / Lead Synth (6 selectable engines: hypno_pluck, fm_bell, supersaw, acid_lead, marimba, analog_keys)
     for (let k = 0; k < this.euArpPool.length; k++) {
       const v = this.euArpPool[k];
       if (!v.active) continue;
+      const ap = v.patch;
+      const atkSec = ap === "analog_keys" ? 0.012 : 0.0025;
+      if (v.atk < 1) v.atk = Math.min(1, v.atk + 1 / (sr * atkSec));
       if (v.gateLeft > 0) v.gateLeft--;
-      const relCoeff = Math.exp(-1 / ((0.04 + v.decay * 0.36) * sr));
+      const relCoeff = Math.exp(-1 / ((0.045 + v.decay * 0.46) * sr));
       v.env *= v.gateLeft > 0 ? 0.9994 : relCoeff;
-      v.fEnv *= Math.exp(-1 / ((0.02 + v.decay * 0.22) * sr));
+      v.fEnv *= Math.exp(-1 / ((0.022 + v.decay * 0.28) * sr));
       if (v.env < 1e-4) {
         v.active = false;
         continue;
       }
-      v.phaseA += (v.freq * 0.9965) / sr;
-      if (v.phaseA >= 1) v.phaseA -= 1;
-      v.phaseB += (v.freq * 1.0035) / sr;
-      if (v.phaseB >= 1) v.phaseB -= 1;
-      const sawA = 2 * v.phaseA - 1;
-      const triB = 1 - 4 * Math.abs(v.phaseB - 0.5);
-      const rawA = sawA * 0.6 + triB * 0.4;
-      const rawB = (2 * v.phaseB - 1) * 0.55 + (1 - 4 * Math.abs(v.phaseA - 0.5)) * 0.45;
 
-      const fc = clamp(180 * Math.pow(36, v.cutoff) + v.fEnv * 4200, 120, sr * 0.43);
-      const r2 = clamp(1.32 - v.reso * 1.05, 0.22, 1.32);
+      const dt = v.freq / sr;
+      let rawL = 0;
+      let rawR = 0;
+      if (ap === "fm_bell") {
+        v.phaseA += dt;
+        if (v.phaseA >= 1) v.phaseA -= 1;
+        v.phaseB += dt * 2.41;
+        if (v.phaseB >= 1) v.phaseB -= 1;
+        v.phaseC += dt * 3.5;
+        if (v.phaseC >= 1) v.phaseC -= 1;
+        const idx = (0.9 + v.drive * 3.6) * v.fEnv;
+        rawL = Math.sin(v.phaseA * TWO_PI + idx * Math.sin(v.phaseB * TWO_PI)) * 0.72 + Math.sin(v.phaseC * TWO_PI) * v.fEnv * 0.2;
+        rawR = Math.sin(v.phaseA * TWO_PI + idx * Math.sin((v.phaseB + 0.04) * TWO_PI)) * 0.72 + Math.sin((v.phaseC + 0.1) * TWO_PI) * v.fEnv * 0.2;
+      } else if (ap === "supersaw") {
+        const dtA = dt * 0.9925;
+        const dtC = dt * 1.0075;
+        v.phaseA += dtA;
+        if (v.phaseA >= 1) v.phaseA -= 1;
+        v.phaseB += dt;
+        if (v.phaseB >= 1) v.phaseB -= 1;
+        v.phaseC += dtC;
+        if (v.phaseC >= 1) v.phaseC -= 1;
+        const sA = blepSaw(v.phaseA, dtA);
+        const sB = blepSaw(v.phaseB, dt);
+        const sC = blepSaw(v.phaseC, dtC);
+        rawL = sA * 0.48 + sB * 0.34 + sC * 0.24;
+        rawR = sC * 0.48 + sB * 0.34 + sA * 0.24;
+      } else if (ap === "acid_lead") {
+        const chirpDt = dt * (1 + 0.03 * v.fEnv * v.fEnv);
+        v.phaseA += chirpDt;
+        if (v.phaseA >= 1) v.phaseA -= 1;
+        v.phaseB += chirpDt * 1.002;
+        if (v.phaseB >= 1) v.phaseB -= 1;
+        rawL = blepPulse(v.phaseA, chirpDt, 0.34) * 0.62 + blepSaw(v.phaseB, chirpDt) * 0.36;
+        rawR = blepPulse(v.phaseB, chirpDt, 0.38) * 0.62 + blepSaw(v.phaseA, chirpDt) * 0.36;
+      } else if (ap === "marimba") {
+        v.phaseA += dt;
+        if (v.phaseA >= 1) v.phaseA -= 1;
+        v.phaseB += dt * 3.98;
+        if (v.phaseB >= 1) v.phaseB -= 1;
+        const mallet = Math.sin(v.phaseB * TWO_PI) * v.fEnv * v.fEnv * v.fEnv * (0.42 + v.drive * 0.45);
+        rawL = Math.sin(v.phaseA * TWO_PI) * 0.8 + mallet;
+        rawR = Math.sin((v.phaseA + 0.015) * TWO_PI) * 0.8 + mallet * 0.9;
+      } else if (ap === "analog_keys") {
+        v.phaseA += dt * 0.998;
+        if (v.phaseA >= 1) v.phaseA -= 1;
+        v.phaseB += dt * 1.002;
+        if (v.phaseB >= 1) v.phaseB -= 1;
+        const pw = 0.5 + 0.26 * lfoSin;
+        const tri = 1 - 4 * Math.abs(v.phaseB - 0.5);
+        rawL = blepPulse(v.phaseA, dt, pw) * 0.48 + tri * 0.52;
+        rawR = blepPulse(v.phaseB, dt, 1 - pw) * 0.48 + (1 - 4 * Math.abs(v.phaseA - 0.5)) * 0.52;
+      } else {
+        // hypno_pluck: alias-free stereo detuned saw + triangle
+        const dtA = dt * 0.9965;
+        const dtB = dt * 1.0035;
+        v.phaseA += dtA;
+        if (v.phaseA >= 1) v.phaseA -= 1;
+        v.phaseB += dtB;
+        if (v.phaseB >= 1) v.phaseB -= 1;
+        rawL = blepSaw(v.phaseA, dtA) * 0.58 + (1 - 4 * Math.abs(v.phaseB - 0.5)) * 0.42;
+        rawR = blepSaw(v.phaseB, dtB) * 0.58 + (1 - 4 * Math.abs(v.phaseA - 0.5)) * 0.42;
+      }
+
+      const fc = clamp(180 * Math.pow(38, v.cutoff) + v.fEnv * 4400, 120, sr * 0.43);
+      const r2 = clamp(1.32 - v.reso * 1.08, 0.2, 1.32);
       const c = svfCoeffs(fc, sr, r2);
       const sL = v.svfL;
-      const v3L = rawA - sL[1];
+      const v3L = rawL - sL[1];
       const v1L = c[0] * sL[0] + c[1] * v3L;
       const v2L = sL[1] + c[1] * sL[0] + c[2] * v3L;
       sL[0] = 2 * v1L - sL[0];
       sL[1] = 2 * v2L - sL[1];
 
       const sR = v.svfR;
-      const v3R = rawB - sR[1];
+      const v3R = rawR - sR[1];
       const v1R = c[0] * sR[0] + c[1] * v3R;
       const v2R = sR[1] + c[1] * sR[0] + c[2] * v3R;
       sR[0] = 2 * v1R - sR[0];
       sR[1] = 2 * v2R - sR[1];
 
-      const drv = 1 + v.drive * 1.4;
-      const aL = softClip(v2L * drv) * v.env * v.vel * 0.34 * (1 - v.pan * 0.5);
-      const aR = softClip(v2R * drv) * v.env * v.vel * 0.34 * (1 + v.pan * 0.5);
+      const drv = 1 + v.drive * 1.25;
+      const amp = v.atk * v.env * v.vel * 0.34;
+      const aL = softClip(v2L * drv) * amp * (1 - v.pan * 0.45);
+      const aR = softClip(v2R * drv) * amp * (1 + v.pan * 0.45);
       sumL += aL;
       sumR += aR;
       if (v.echo > 0.02) {
-        echoSendL += aL * v.echo * 0.65;
-        echoSendR += aR * v.echo * 0.55;
+        echoSendL += aL * v.echo * 0.62;
+        echoSendR += aR * v.echo * 0.52;
+      }
+      if (v.space > 0.02) {
+        spaceSendL += aL * v.space * 0.62;
+        spaceSendR += aR * v.space * 0.62;
       }
     }
 
-    // 4. Poly Dub Techno Chord Stab (3-note chord voices)
+    // 4. Poly Chord Synth (6 selectable engines: dub_stab, organ_stab, lush_pad, fm_glass, rave_brass, lofi_keys)
     for (let k = 0; k < this.euDubPool.length; k++) {
       const v = this.euDubPool[k];
       if (!v.active) continue;
-      v.env *= Math.exp(-1 / ((0.08 + v.decay * 0.42) * sr));
-      v.fEnv *= Math.exp(-1 / ((0.03 + v.decay * 0.24) * sr));
+      const dp = v.patch;
+      const atkSec = dp === "lush_pad" ? 0.045 : dp === "lofi_keys" ? 0.008 : 0.003;
+      if (v.atk < 1) v.atk = Math.min(1, v.atk + 1 / (sr * atkSec));
+      const decMul = dp === "lush_pad" ? 0.95 : 0.46;
+      v.env *= Math.exp(-1 / ((0.09 + v.decay * decMul) * sr));
+      v.fEnv *= Math.exp(-1 / ((0.032 + v.decay * 0.28) * sr));
       if (v.env < 1e-4) {
         v.active = false;
         continue;
       }
-      v.p0 += v.f0 / sr;
+
+      const pitchEnv = dp === "rave_brass" ? 1 + 0.035 * v.fEnv * v.fEnv : 1;
+      const dt0 = (v.f0 * pitchEnv) / sr;
+      const dt1 = (v.f1 * pitchEnv * 1.003) / sr;
+      const dt2 = (v.f2 * pitchEnv * 0.997) / sr;
+      v.p0 += dt0;
       if (v.p0 >= 1) v.p0 -= 1;
-      v.p1 += (v.f1 * 1.003) / sr;
+      v.p1 += dt1;
       if (v.p1 >= 1) v.p1 -= 1;
-      v.p2 += (v.f2 * 0.997) / sr;
+      v.p2 += dt2;
       if (v.p2 >= 1) v.p2 -= 1;
 
-      const chL = ((2 * v.p0 - 1) + (2 * v.p1 - 1) * 0.85 + (v.p2 < 0.38 ? 0.8 : -0.8)) * 0.34;
-      const chR = ((v.p0 < 0.42 ? 0.85 : -0.85) + (2 * v.p1 - 1) * 0.8 + (2 * v.p2 - 1) * 0.9) * 0.34;
-      const fc = clamp(160 * Math.pow(24, v.cutoff) + v.fEnv * 2600, 140, sr * 0.4);
-      const r2 = clamp(1.2 - v.reso * 0.92, 0.24, 1.2);
+      let chL = 0;
+      let chR = 0;
+      if (dp === "organ_stab") {
+        const org = (p) =>
+          Math.sin(p * TWO_PI) * 0.55 +
+          Math.sin(p * 2 * TWO_PI) * 0.36 +
+          Math.sin(p * 3 * TWO_PI) * (0.22 + 0.2 * v.fEnv);
+        chL = (org(v.p0) + org(v.p1) * 0.85 + org(v.p2) * 0.72) * 0.36;
+        chR = (org(v.p0) * 0.75 + org(v.p1) * 0.85 + org(v.p2)) * 0.36;
+      } else if (dp === "lush_pad") {
+        v.p0b += dt0 * 1.007;
+        if (v.p0b >= 1) v.p0b -= 1;
+        v.p1b += dt1 * 0.993;
+        if (v.p1b >= 1) v.p1b -= 1;
+        v.p2b += dt2 * 1.006;
+        if (v.p2b >= 1) v.p2b -= 1;
+        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) + blepSaw(v.p2b, dt2)) * 0.3;
+        chR = (blepSaw(v.p0b, dt0) + blepSaw(v.p1b, dt1) + blepSaw(v.p2, dt2)) * 0.3;
+      } else if (dp === "fm_glass") {
+        const idx = (0.7 + v.drive * 2.8) * v.fEnv;
+        const g0 = Math.sin(v.p0 * TWO_PI + idx * Math.sin(v.p0 * 3 * TWO_PI));
+        const g1 = Math.sin(v.p1 * TWO_PI + idx * Math.sin(v.p1 * 3 * TWO_PI));
+        const g2 = Math.sin(v.p2 * TWO_PI + idx * Math.sin(v.p2 * 3 * TWO_PI));
+        chL = (g0 * 0.9 + g1 * 0.75 + g2 * 0.55) * 0.36;
+        chR = (g0 * 0.55 + g1 * 0.75 + g2 * 0.9) * 0.36;
+      } else if (dp === "lofi_keys") {
+        const ep = (p) =>
+          Math.sin(p * TWO_PI) * 0.75 +
+          Math.sin(p * 2 * TWO_PI) * 0.2 +
+          Math.sin(p * 5 * TWO_PI) * v.fEnv * v.fEnv * 0.18;
+        chL = (ep(v.p0) + ep(v.p1) * 0.85 + ep(v.p2) * 0.7) * 0.38;
+        chR = (ep(v.p0) * 0.7 + ep(v.p1) * 0.85 + ep(v.p2)) * 0.38;
+      } else if (dp === "rave_brass") {
+        v.p0b += dt0 * 1.009;
+        if (v.p0b >= 1) v.p0b -= 1;
+        v.p1b += dt1 * 0.991;
+        if (v.p1b >= 1) v.p1b -= 1;
+        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) + blepSaw(v.p2, dt2) + blepSaw(v.p0b, dt0) * 0.6) * 0.28;
+        chR = (blepSaw(v.p0b, dt0) + blepSaw(v.p1b, dt1) + blepSaw(v.p2, dt2) + blepSaw(v.p1, dt1) * 0.6) * 0.28;
+      } else {
+        // dub_stab: band-limited Basic Channel saw + pulse minor triad
+        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) * 0.85 + blepPulse(v.p2, dt2, 0.38) * 0.75) * 0.33;
+        chR = (blepPulse(v.p0, dt0, 0.42) * 0.8 + blepSaw(v.p1, dt1) * 0.8 + blepSaw(v.p2, dt2) * 0.9) * 0.33;
+      }
+
+      const fc = clamp(150 * Math.pow(28, v.cutoff) + v.fEnv * 2800, 130, sr * 0.42);
+      const r2 = clamp(1.24 - v.reso * 0.96, 0.22, 1.24);
       const c = svfCoeffs(fc, sr, r2);
 
       const sL = v.svfL;
@@ -935,17 +1303,48 @@ export class EngineHost {
       sR[0] = 2 * v1R - sR[0];
       sR[1] = 2 * v2R - sR[1];
 
-      const dL = softClip((v2L * 0.72 + v1L * 0.45) * (1 + v.drive * 1.5)) * v.env * v.vel * 0.42;
-      const dR = softClip((v2R * 0.72 + v1R * 0.45) * (1 + v.drive * 1.5)) * v.env * v.vel * 0.42;
+      const blendL = dp === "dub_stab" ? v2L * 0.7 + v1L * 0.45 : v2L;
+      const blendR = dp === "dub_stab" ? v2R * 0.7 + v1R * 0.45 : v2R;
+      const amp = v.atk * v.env * v.vel * 0.42;
+      const dL = softClip(blendL * (1 + v.drive * 1.4)) * amp;
+      const dR = softClip(blendR * (1 + v.drive * 1.4)) * amp;
       sumL += dL;
       sumR += dR;
       if (v.echo > 0.02) {
-        echoSendL += dL * v.echo * 0.88;
+        echoSendL += dL * v.echo * 0.85;
         echoSendR += dR * v.echo * 0.72;
+      }
+      if (v.space > 0.02) {
+        spaceSendL += dL * v.space * 0.72;
+        spaceSendR += dR * v.space * 0.72;
       }
     }
 
-    // 5. Tempo-synced Stereo Ping-Pong Tape Dub Echo (dotted 8th L / 8th R)
+    // 5. Stereo Juno Chorus + Dark Club Reverb on Space bus
+    const cLen = this.euChorusLen;
+    this.euChorusL[this.euChorusPos] = spaceSendL;
+    this.euChorusR[this.euChorusPos] = spaceSendR;
+    const dTapL = Math.round(sr * (0.008 + 0.004 * lfoSin));
+    const dTapR = Math.round(sr * (0.009 - 0.004 * lfoSin));
+    const choL = this.euChorusL[(this.euChorusPos - dTapL + cLen) % cLen];
+    const choR = this.euChorusR[(this.euChorusPos - dTapR + cLen) % cLen];
+    this.euChorusPos = this.euChorusPos + 1 >= cLen ? 0 : this.euChorusPos + 1;
+
+    const revIn = (spaceSendL + spaceSendR) * 0.5;
+    let revL = 0;
+    let revR = 0;
+    for (let j = 0; j < 4; j++) {
+      const buf = this.euRevBufs[j];
+      const pos = this.euRevPos[j];
+      const rd = buf[pos];
+      this.euRevLp[j] += 0.34 * (rd - this.euRevLp[j]);
+      buf[pos] = revIn + this.euRevLp[j] * 0.76;
+      this.euRevPos[j] = pos + 1 >= buf.length ? 0 : pos + 1;
+      if (j & 1) revR += this.euRevLp[j];
+      else revL += this.euRevLp[j];
+    }
+
+    // 6. Tempo-synced Stereo Ping-Pong Tape Dub Echo (dotted 8th L / 8th R)
     const tapL = clamp(Math.round(beatSec * 0.75 * sr), 64, this.euEchoLen - 4);
     const tapR = clamp(Math.round(beatSec * 0.5 * sr), 64, this.euEchoLen - 4);
     const rdL = (this.euEchoPos - tapL + this.euEchoLen) % this.euEchoLen;
@@ -958,8 +1357,8 @@ export class EngineHost {
     this.euEchoR[this.euEchoPos] = softClip(echoSendR + this.euEchoLpL * 0.5);
     this.euEchoPos = this.euEchoPos + 1 >= this.euEchoLen ? 0 : this.euEchoPos + 1;
 
-    let euL = (sumL + this.euEchoLpL * 0.58) * this.euclid.gain;
-    let euR = (sumR + this.euEchoLpR * 0.58) * this.euclid.gain;
+    let euL = (sumL + choL * 0.38 + revL * 0.24 + this.euEchoLpL * 0.56) * this.euclid.gain;
+    let euR = (sumR + choR * 0.38 + revR * 0.24 + this.euEchoLpR * 0.56) * this.euclid.gain;
     if (this.euclid.lowCut) {
       euL = this.applyHpf(euL, this.euHpfL);
       euR = this.applyHpf(euR, this.euHpfR);

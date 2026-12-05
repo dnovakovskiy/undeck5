@@ -1075,7 +1075,7 @@ renderShowKeys();
 const FIRST_RUN_TEXT: Readonly<Record<SurfaceMode, string>> = {
   sequencer: "New here? Click squares to add drum hits · <kbd>Space</kbd> plays · hold <kbd>⌘</kbd> to see shortcuts · <kbd>?</kbd> for a 30-second guide",
   traktor: "Tap a pattern to layer it over the DJ's track · hold a buildup through the breakdown, let go on the 1 · <kbd>?</kbd> for a 30-second guide",
-  euclid: "Tweak Steps, Pulses & Rotate for polymetric drums and in-key melodies · click any track to draw its bottom lane · hit 🎲 Mutate for fresh hooks",
+  euclid: "Click any track to switch its synth or drum sound (◀ ▶) and sculpt Cutoff, Space & Drive · tweak Steps/Pulses/Rotate for polymeters · hit 🎲 Mutate for fresh hooks",
   djs: "Hit the 16 pads with your mouse or the left side of your keyboard · scenes switch whole patterns · <kbd>?</kbd> for a 30-second guide",
   rmx: "Kill the lows, mids or highs with the three big buttons · hold the lever to drop · <kbd>?</kbd> for a 30-second guide",
   booth: "Left: your drum machine · right: the effects · <kbd>⌥~</kbd> moves the keyboard between them",
