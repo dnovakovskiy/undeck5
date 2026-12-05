@@ -338,7 +338,7 @@ export class EuclidPanelController {
       row.className = `eu-row eu-kind-${tr.kind}${isSel ? " selected" : ""}${tr.mute ? " muted" : ""}`;
       row.dataset.euTrack = tr.id;
 
-      // Left track meta: name + badge + M/S
+      // Left track meta: name button + inline synth/sound picker + S/M
       const meta = document.createElement("div");
       meta.className = "eu-meta";
 
@@ -353,6 +353,22 @@ export class EuclidPanelController {
         if (tr.kind !== "drum" && this.laneMode === "vel") this.laneMode = "note";
         this.auditionStep(tr, 0);
         this.render();
+      });
+
+      const rowPatchSel = document.createElement("select");
+      rowPatchSel.className = "eu-row-patch";
+      rowPatchSel.setAttribute("aria-label", `${tr.name} sound`);
+      rowPatchSel.title = `Change ${tr.name} synth / sound`;
+      const rowPatches = euclidPatchesForKind(tr.kind);
+      rowPatchSel.innerHTML = rowPatches.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+      rowPatchSel.value = pMeta.id;
+      rowPatchSel.addEventListener("change", () => {
+        this.selectedTrackIdx = tIdx;
+        applyEuclidPatch(tr, rowPatchSel.value);
+        const chosen = euclidPatchMeta(tr.kind, rowPatchSel.value, tr.drumVoiceIdx);
+        this.auditionStep(tr, 0);
+        this.emit();
+        this.cb.onSay(`${tr.name} sound → ${chosen.name}`);
       });
 
       const soloBtn = document.createElement("button");
@@ -377,7 +393,7 @@ export class EuclidPanelController {
         this.emit();
       });
 
-      meta.append(pick, soloBtn, muteBtn);
+      meta.append(pick, rowPatchSel, soloBtn, muteBtn);
 
       // Center Euclidean controls: Steps, Pulses, Rotate
       const ctrls = document.createElement("div");
@@ -561,7 +577,7 @@ export class EuclidPanelController {
       this.emit();
     });
     headRight.appendChild(dirBtn);
-    synthHead.innerHTML = `<strong>${tr.name}</strong>`;
+    synthHead.innerHTML = `<strong>Sound · ${tr.name}</strong>`;
     synthHead.appendChild(headRight);
 
     // Prominent Synth / Sound Patch picker bar: ◀ [ Patch Select ] ▶

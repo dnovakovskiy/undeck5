@@ -440,7 +440,7 @@ export function template(o: TemplateOptions): string {
 
     <div class="eu-matrix" role="region" aria-label="Euclidean drum and melody tracks">
       <div class="eu-col-head">
-        <span>Track</span>
+        <span>Track &amp; Synth / Sound</span>
         <div class="eu-ctrl-labels"><span>Steps</span><span>Pulses</span><span>Rotate</span></div>
         <div class="eu-step-nums" aria-hidden="true">${Array.from({ length: 16 }, (_, i) => `<span class="${i % 4 === 0 ? "beat" : ""}">${i + 1}</span>`).join("")}</div>
       </div>

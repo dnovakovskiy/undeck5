@@ -51,7 +51,7 @@ async function networkFirst(request) {
   const cache = await caches.open(CACHE);
   const fromCache = async () => (await cache.match(request, MATCH)) || (await cache.match(SHELL, MATCH));
   let timer;
-  const network = fetch(request).then((response) => {
+  const network = fetch(request.url, { cache: "no-cache", credentials: "same-origin" }).then((response) => {
     // Refresh the offline shell only from the shell itself: another page
     // in scope (player5-standalone.html, a 200 fallback page on some
     // static hosts) must not replace it. Redirected responses cannot be
