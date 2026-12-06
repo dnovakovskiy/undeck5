@@ -612,7 +612,8 @@ input[type="range"] {
 #how-to-modal[data-guide-mode="traktor"] .howto-quick[data-mode="traktor"],
 #how-to-modal[data-guide-mode="djs"] .howto-quick[data-mode="djs"],
 #how-to-modal[data-guide-mode="rmx"] .howto-quick[data-mode="rmx"],
-#how-to-modal[data-guide-mode="sync"] .howto-quick[data-mode="sync"] {
+#how-to-modal[data-guide-mode="sync"] .howto-quick[data-mode="sync"],
+#how-to-modal[data-guide-mode="euclid"] .howto-quick[data-mode="euclid"] {
   display: block;
 }
 .howto-quick-wrap {
@@ -1203,8 +1204,8 @@ input[type="range"] {
   box-shadow: 0 0 8px #c084fc;
 }
 
-/* Keep the header on a single clean row at 1280px+ with Euclid + Mix added. */
-@media (min-width: 721px) and (max-width: 1360px) {
+/* Keep the header on a single clean row on every desktop width (the app is at most 1280 px wide). */
+@media (min-width: 721px) {
   .top {
     gap: 6px 8px;
   }
@@ -2215,5 +2216,147 @@ input[type="range"] {
   }
   .eu-bar-col span {
     font-size: 8.5px;
+  }
+}
+
+/* ---- Quick guide: Euclid ---- */
+#how-to-modal[data-guide-mode="euclid"] #howto-more {
+  display: none;
+}
+.hq-keys {
+  margin: 14px 0 0;
+  font-size: 12.5px;
+  line-height: 2;
+  color: var(--muted);
+}
+.hq-keys kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-2);
+  color: var(--text);
+}
+
+/* ---- Master mixer polish ---- */
+.mm-strip-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.mm-power {
+  justify-self: start;
+  max-width: 100%;
+}
+.mm-view {
+  min-height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mm-view:hover {
+  color: var(--text);
+}
+.mm-strip[data-viewing="true"] {
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+}
+.mm-strip[data-viewing="true"] .mm-view {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+.mm-state {
+  font-size: 11.5px;
+  color: var(--muted);
+  min-height: 15px;
+}
+.mm-strip[data-audible="true"] .mm-state {
+  color: #bef264;
+}
+.mm-strip[data-powered="true"][data-audible="false"] .mm-state {
+  color: #fbbf24;
+}
+.master-mixer-drawer[data-rmx-off="true"] .mm-rmx {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+.mm-rmx-note {
+  color: #fbbf24 !important;
+}
+.master-mixer-drawer h2 .mm-kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+  vertical-align: middle;
+}
+
+/* ---- Euclid bottom strip: fill the cards instead of leaving empty space ---- */
+.eu-lane-card {
+  grid-template-rows: auto minmax(0, 1fr);
+  align-content: stretch;
+}
+.eu-lane-bars {
+  height: 100%;
+  min-height: 96px;
+  grid-auto-rows: minmax(0, 1fr);
+}
+.eu-bar-col {
+  grid-template-rows: minmax(0, 1fr) 16px;
+  height: 100%;
+}
+.eu-bar-track {
+  height: 100%;
+  min-height: 60px;
+}
+.eu-ring-card {
+  grid-template-rows: auto minmax(0, 1fr);
+  align-content: stretch;
+}
+.eu-ring-body {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+}
+.eu-ring-svg {
+  width: 128px;
+  height: 128px;
+}
+.eu-ring-info {
+  text-align: center;
+}
+.eu-knob-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 9px;
+}
+.eu-bottom {
+  grid-template-columns: 340px minmax(0, 1fr) 216px;
+}
+@media (max-width: 1060px) {
+  .eu-bottom {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .eu-bottom {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .eu-knob-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 960px) {
+  #app[data-surface="booth"] .eu-bottom {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+  #app[data-surface="booth"] .eu-knob-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #app[data-surface="booth"] .eu-bar-track {
+    min-height: 40px;
   }
 }

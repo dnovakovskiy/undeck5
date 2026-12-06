@@ -208,11 +208,12 @@ export function template(o: TemplateOptions): string {
     </div>
   </section>
 
-  <section class="panel drawer master-mixer-drawer" id="master-mixer-drawer" aria-label="Master Mixer">
+  <section class="panel drawer master-mixer-drawer" id="master-mixer-drawer" aria-label="Master Mixer" data-rmx-off="false">
     <div class="drawer-head">
       <div>
-        <h2>Master mixer</h2>
-        <p class="hint">Layer machines in parallel: balance levels, cut competing lows, and choose which decks feed RMX FX.</p>
+        <h2>Master mixer <kbd class="mm-kbd keys-only">⌥M</kbd></h2>
+        <p class="hint">Play machines together: balance levels, cut clashing kicks and sub, and pick what goes through RMX FX. Double-click a fader to reset it.</p>
+        <p class="hint mm-rmx-note" id="mm-rmx-note" hidden>RMX FX is off, so every machine plays dry. Turn RMX FX on in the top bar to use the RMX sends.</p>
       </div>
       <div class="mm-head-actions">
         <button id="mm-reset" type="button" class="small">Reset mix</button>
@@ -224,19 +225,22 @@ export function template(o: TemplateOptions): string {
         .map((id) => {
           const names = { tr: "TR Drums", traktor: "Pattern Player", euclid: "Euclid", djs: "DJS-1000" } as const;
           const cls = { tr: "mach-tr", traktor: "mach-trk", euclid: "mach-eu", djs: "mach-djs" } as const;
+          const drumBus = id !== "euclid";
           return `
       <div class="mm-strip" data-mm-deck="${id}">
         <div class="mm-strip-top">
-          <button type="button" class="mach-btn ${cls[id]} mm-power" data-mm-power="${id}" aria-pressed="${id === "tr"}"><i class="mach-led" aria-hidden="true"></i><span>${names[id]}</span></button>
+          <button type="button" class="mach-btn ${cls[id]} mm-power" data-mm-power="${id}" aria-pressed="${id === "tr"}" title="Turn ${names[id]} on / off"><i class="mach-led" aria-hidden="true"></i><span>${names[id]}</span></button>
+          <button type="button" class="small mm-view" data-mm-view="${id}" title="Open ${names[id]}" aria-label="Open ${names[id]}">↗</button>
           <output class="mono-out mm-lvl-out" data-mm-lvl-out="${id}">${id === "euclid" ? "92%" : "100%"}</output>
         </div>
-        <input type="range" class="mm-fader" data-mm-level="${id}" min="0" max="1.25" step="0.01" value="${id === "euclid" ? "0.92" : "1"}" aria-label="${names[id]} volume" />
+        <input type="range" class="mm-fader" data-mm-level="${id}" min="0" max="1.25" step="0.01" value="${id === "euclid" ? "0.92" : "1"}" aria-label="${names[id]} volume" title="Volume (double-click to reset)" />
         <div class="mm-strip-btns">
-          <button type="button" class="toggle small mm-lowcut" data-mm-lowcut="${id}" aria-pressed="false" title="Cut kick/sub lows so layered decks never clash">Low cut</button>
-          <button type="button" class="toggle small mm-rmx" data-mm-rmx="${id}" aria-pressed="true" title="Send this machine through RMX FX (off = stays dry)">RMX</button>
+          <button type="button" class="toggle small mm-lowcut" data-mm-lowcut="${id}" aria-pressed="false" title="${drumBus ? "Drop this machine's kick and low tom so stacked kicks never clash" : "High-pass Euclid at 185 Hz so its bass and kick sit above the other machines"}">Low cut</button>
+          <button type="button" class="toggle small mm-rmx" data-mm-rmx="${id}" aria-pressed="true" title="${drumBus ? "Send the drum bus (TR Drums, Pattern Player, DJS-1000 share it) through RMX FX. Off keeps it dry." : "Send Euclid through RMX FX. Off keeps it dry while the drums get the effects."}">RMX</button>
           <button type="button" class="solo mm-solo" data-mm-solo="${id}" aria-pressed="false" title="Solo ${names[id]}">S</button>
           <button type="button" class="mute mm-mute" data-mm-mute="${id}" aria-pressed="false" title="Mute ${names[id]}">M</button>
         </div>
+        <span class="mm-state" data-mm-state="${id}">Off</span>
       </div>`;
         })
         .join("")}

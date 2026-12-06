@@ -2,7 +2,7 @@
 // DJ Booth Sync guide (Pioneer CDJ Pro DJ Link, Ableton Link, USB/DIN MIDI),
 // and interactive MacBook Air keyboard map for all player5 devices.
 
-export type GuideMode = "sequencer" | "traktor" | "djs" | "rmx" | "sync";
+export type GuideMode = "sequencer" | "traktor" | "euclid" | "djs" | "rmx" | "sync";
 
 export interface Chapter {
   id: number;
@@ -604,6 +604,7 @@ export class HowToExplainer {
   private readonly modeDjsBtn: HTMLButtonElement | null;
   private readonly modeRmxBtn: HTMLButtonElement;
   private readonly modeSyncBtn: HTMLButtonElement | null;
+  private readonly modeEuBtn: HTMLButtonElement | null;
   private readonly qsSeqEl: HTMLElement;
   private readonly qsTrkEl: HTMLElement | null;
   private readonly qsDjsEl: HTMLElement | null;
@@ -641,6 +642,7 @@ export class HowToExplainer {
     this.modeDjsBtn = root.querySelector<HTMLButtonElement>("#howto-mode-djs");
     this.modeRmxBtn = root.querySelector<HTMLButtonElement>("#howto-mode-rmx")!;
     this.modeSyncBtn = root.querySelector<HTMLButtonElement>("#howto-mode-sync");
+    this.modeEuBtn = root.querySelector<HTMLButtonElement>("#howto-mode-euclid");
     this.qsSeqEl = root.querySelector<HTMLElement>("#howto-qs-seq")!;
     this.qsTrkEl = root.querySelector<HTMLElement>("#howto-qs-traktor");
     this.qsDjsEl = root.querySelector<HTMLElement>("#howto-qs-djs");
@@ -668,11 +670,12 @@ export class HowToExplainer {
       mode === "djs" ||
       mode === "traktor" ||
       mode === "sync" ||
+      mode === "euclid" ||
       mode === "sequencer"
     ) {
       return mode;
     }
-    return rootDeck === "djs" ? "djs" : rootDeck === "traktor" ? "traktor" : "sequencer";
+    return rootDeck === "djs" ? "djs" : rootDeck === "traktor" ? "traktor" : rootDeck === "euclid" ? "euclid" : "sequencer";
   }
 
   setGuideMode(mode: GuideMode | "booth", boothDeck?: string): void {
@@ -777,6 +780,7 @@ export class HowToExplainer {
     this.modeDjsBtn?.setAttribute("aria-pressed", String(m === "djs"));
     this.modeRmxBtn.setAttribute("aria-pressed", String(m === "rmx"));
     this.modeSyncBtn?.setAttribute("aria-pressed", String(m === "sync"));
+    this.modeEuBtn?.setAttribute("aria-pressed", String(m === "euclid"));
 
     this.qsSeqEl.hidden = m !== "sequencer";
     if (this.qsTrkEl) this.qsTrkEl.hidden = m !== "traktor";
@@ -830,6 +834,34 @@ export class HowToExplainer {
       Backslash: ["Actv/Pass", C_GREEN],
     };
 
+    const euOverrides: Record<string, [string, string]> = {
+      Digit1: ["Kick", C_YELLOW],
+      Digit2: ["Clap", C_YELLOW],
+      Digit3: ["Hat", C_YELLOW],
+      Digit4: ["Perc", C_YELLOW],
+      Digit5: ["Bass", C_GREEN],
+      Digit6: ["Arp", C_BLUE],
+      Digit7: ["Chord", C_PURPLE],
+      KeyQ: ["Prev sound", C_TEAL],
+      KeyW: ["Next sound", C_TEAL],
+      KeyE: ["Rnd sound", C_PURPLE],
+      KeyR: ["Mutate", C_PURPLE],
+      KeyT: ["Tap", C_BLUE],
+      KeyA: ["Pulses −", C_GREEN],
+      KeyS: ["Pulses +", C_GREEN],
+      KeyD: ["Rotate −", C_BLUE],
+      KeyF: ["Rotate +", C_BLUE],
+      KeyZ: ["Steps −", C_TEAL],
+      KeyX: ["Steps +", C_TEAL],
+      Comma: ["Oct −", C_YELLOW],
+      Period: ["Oct +", C_YELLOW],
+      Minus: ["BPM −", C_BLUE],
+      Equal: ["BPM +", C_BLUE],
+      Backspace: ["Clear row", C_RED],
+      Enter: ["Audition", C_GREEN],
+      Backslash: ["Actv/Pass", C_GREEN],
+    };
+
     for (const cap of this.modal.querySelectorAll<HTMLElement>("[data-key-code]")) {
       const code = cap.dataset.keyCode ?? "";
       let subText =
@@ -851,6 +883,11 @@ export class HowToExplainer {
       if (m === "traktor" && trkOverrides[code]) {
         subText = trkOverrides[code]![0];
         accentColor = trkOverrides[code]![1];
+      }
+      if (m === "euclid") {
+        const o = euOverrides[code];
+        subText = o ? o[0] : "";
+        accentColor = o ? o[1] : "#3a4150";
       }
       const label = cap.dataset.keyLabel ?? "";
       cap.dataset.keyDesc = `${label} → ${subText}`;
@@ -879,6 +916,7 @@ export class HowToExplainer {
     this.modeDjsBtn?.addEventListener("click", () => this.setGuideMode("djs"));
     this.modeRmxBtn.addEventListener("click", () => this.setGuideMode("rmx"));
     this.modeSyncBtn?.addEventListener("click", () => this.setGuideMode("sync"));
+    this.modeEuBtn?.addEventListener("click", () => this.setGuideMode("euclid"));
 
     this.playBtn.addEventListener("click", () => {
       this.playing = !this.playing;
@@ -3016,6 +3054,7 @@ export function howToModalMarkup(): string {
         <div class="howto-mode-tabs" role="group" aria-label="Choose guide section">
           <button id="howto-mode-seq" type="button" class="howto-mode-tab" aria-pressed="true">TR Drums</button>
           <button id="howto-mode-traktor" type="button" class="howto-mode-tab" aria-pressed="false">Pattern Player</button>
+          <button id="howto-mode-euclid" type="button" class="howto-mode-tab" aria-pressed="false">Euclid</button>
           <button id="howto-mode-djs" type="button" class="howto-mode-tab" aria-pressed="false">DJS-1000</button>
           <button id="howto-mode-rmx" type="button" class="howto-mode-tab" aria-pressed="false">RMX FX</button>
           <button id="howto-mode-sync" type="button" class="howto-mode-tab" aria-pressed="false">Sync</button>
@@ -3033,6 +3072,12 @@ export function howToModalMarkup(): string {
           <h3>Pattern Player in 30 seconds</h3>
           <p class="hq-lead">Layer a ready-made groove over the DJ's track.</p>
           <div class="hq-steps"><div class="hq-step"><span class="hq-num">1</span><b>Tap a pattern</b><p>Techno, house or breaks. It starts on the next bar.</p></div><div class="hq-step"><span class="hq-num">2</span><b>Kick off</b><p>Turn your kick off so it doesn't fight the DJ's kick.</p></div><div class="hq-step"><span class="hq-num">3</span><b>Hold a buildup</b><p>Hold Echo, Noise, Snare or Reverb. Let go on the 1 to drop.</p></div></div>
+        </div>
+        <div class="howto-quick" data-mode="euclid">
+          <h3>Euclid in 30 seconds</h3>
+          <p class="hq-lead">Drums and synths that spread their hits evenly, each row with its own loop length.</p>
+          <div class="hq-steps"><div class="hq-step"><span class="hq-num">1</span><b>Pick a sound</b><p>Every row has a sound menu. Try Acid Squelch, Rave Supersaw or Lush Pad. Keys: Q / W, E for a random one.</p></div><div class="hq-step"><span class="hq-num">2</span><b>Shape the rhythm</b><p>Steps sets the loop length, Pulses the number of hits, Rotate shifts them. Different lengths make polyrhythms.</p></div><div class="hq-step"><span class="hq-num">3</span><b>Find a melody</b><p>Choose a key and scale, then hit Mutate (R) until a hook sticks. Export MIDI drops it into your DAW.</p></div></div>
+          <p class="hq-keys"><kbd>1</kbd>–<kbd>7</kbd> pick a row · <kbd>⇧1</kbd>–<kbd>7</kbd> mute · <kbd>A</kbd>/<kbd>S</kbd> pulses · <kbd>Z</kbd>/<kbd>X</kbd> steps · <kbd>D</kbd>/<kbd>F</kbd> rotate · <kbd>,</kbd>/<kbd>.</kbd> octave · <kbd>⌥M</kbd> mixer</p>
         </div>
         <div class="howto-quick" data-mode="djs">
           <h3>DJS-1000 in 30 seconds</h3>

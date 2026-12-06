@@ -166,3 +166,65 @@ test("Booth Split fits 1280x800 zero-scroll with Euclid on the left and RMX FX o
   expect(metrics.w, "Split with Euclid has no horizontal scroll").toBeLessThanOrEqual(metrics.cw);
   expect(errors).toEqual([]);
 });
+
+test("Euclid hotkeys stay isolated (zero TR bleed), Undo restores Euclid + Mixer, Quick guide & Alt+M work", async ({
+  page,
+}) => {
+  const errors = guard(page);
+  await page.goto("/");
+  await page.locator("#mode-euclid").click();
+  await expect(app(page)).toHaveAttribute("data-surface", "euclid");
+
+  // Record TR Drums state before pressing Euclid hotkeys.
+  const hashBefore = await page.evaluate(() => location.hash);
+  const trVoiceBefore = await page.locator("#voice-title").textContent();
+
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  // W steps Acid Bass sound forward; A/S nudges pulses; 6 picks Hypnotic Arp.
+  await page.keyboard.press("KeyW");
+  await expect(page.locator("#eu-patch-select")).toHaveValue("sub_rumble");
+  await page.keyboard.press("KeyS");
+  await page.keyboard.press("Digit6");
+  await expect(page.locator("#eu-patch-select")).toHaveValue("fm_bell");
+
+  // Zero cross-machine bleed into TR Drums.
+  expect(await page.evaluate(() => location.hash)).toBe(hashBefore);
+  expect(await page.locator("#voice-title").textContent()).toBe(trVoiceBefore);
+
+  // Undo restores previous Euclid edits.
+  await page.locator("#undo").click();
+  await page.locator("#undo").click();
+  await page.locator('.eu-row[data-eu-track="bass"] .eu-track-btn').click();
+  await expect(page.locator("#eu-patch-select")).toHaveValue("acid");
+
+  // Quick guide (?) opens straight to the Euclid tab.
+  await page.locator("#how-to-btn").click();
+  await expect(page.locator("#how-to-modal")).toBeVisible();
+  await expect(page.locator("#how-to-modal")).toHaveAttribute("data-guide-mode", "euclid");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#how-to-modal")).toBeHidden();
+
+  // Alt+M opens Master Mixer, drum-bus RMX send syncs TR/Pattern/DJS, RMX power off shows note, Esc closes.
+  await page.keyboard.press("Alt+KeyM");
+  await expect(page.locator("#master-mixer-drawer")).toHaveClass(/open/);
+  await page.locator('[data-mm-rmx="tr"]').click();
+  await expect(page.locator('[data-mm-rmx="traktor"]')).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator('[data-mm-rmx="djs"]')).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator('[data-mm-rmx="euclid"]')).toHaveAttribute("aria-pressed", "true");
+
+  // Undo reverts mixer edit too.
+  await page.locator("#undo").click();
+  await expect(page.locator('[data-mm-rmx="tr"]')).toHaveAttribute("aria-pressed", "true");
+
+  // Turning RMX FX off shows the honest dry-mode note in Master Mixer.
+  await page.locator("#power-rmx").click();
+  await expect(page.locator("#mm-rmx-note")).toBeVisible();
+  await page.locator("#power-rmx").click();
+  await expect(page.locator("#mm-rmx-note")).toBeHidden();
+
+  // Escape closes Master Mixer.
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#master-mixer-drawer")).not.toHaveClass(/open/);
+
+  expect(errors).toEqual([]);
+});

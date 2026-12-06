@@ -30,7 +30,7 @@ import {
 } from "../euclid";
 
 export interface EuclidPanelCallbacks {
-  onStateChange: (state: EuclidState) => void;
+  onStateChange: (state: EuclidState, prevJson?: string, key?: string) => void;
   onPresetBpm: (bpm: number) => void;
   onAudition: (payload: Record<string, unknown>) => void;
   onSay: (msg: string) => void;
@@ -100,8 +100,24 @@ export class EuclidPanelController {
     this.ringInfoEl = root.querySelector<HTMLElement>("#eu-ring-info")!;
 
     this.populateSelects();
+    this.normalize(this.state);
+    this.committed = JSON.stringify(this.state);
     this.bind();
     this.render();
+  }
+
+  /** Last committed state (JSON) so every edit can hand the previous version to Undo. */
+  private committed = "";
+
+  /** Fills in sound fields that sessions saved by older versions do not have. */
+  private normalize(s: EuclidState): void {
+    for (const tr of s.tracks) {
+      const sy = tr.synth as Partial<EuclidTrack["synth"]>;
+      if (!sy.patch) sy.patch = euclidPatchMeta(tr.kind, undefined, tr.drumVoiceIdx).id;
+      if (typeof sy.space !== "number") sy.space = tr.kind === "bass" ? 0.18 : tr.kind === "drum" ? 0.08 : 0.56;
+      if (typeof sy.tune !== "number") sy.tune = 0;
+      if (typeof sy.drive !== "number") sy.drive = 0.5;
+    }
   }
 
   getState(): EuclidState {
@@ -109,10 +125,118 @@ export class EuclidPanelController {
   }
 
   setState(next: EuclidState, notify = true): void {
+    const prev = this.committed;
     this.state = next;
+    this.normalize(this.state);
+    this.committed = JSON.stringify(this.state);
     this.selectedTrackIdx = Math.min(this.selectedTrackIdx, Math.max(0, next.tracks.length - 1));
     this.render();
-    if (notify) this.cb.onStateChange(this.state);
+    if (notify) this.cb.onStateChange(this.state, prev);
+  }
+
+  /** Index and name of the track the Sound card and hotkeys edit. */
+  get selected(): { idx: number; name: string } {
+    const tr = this.selectedTrack();
+    return { idx: this.selectedTrackIdx, name: tr?.name ?? "" };
+  }
+
+  // ---- keyboard API (used by the Euclid hotkeys in main.ts) ----
+
+  selectTrack(idx: number, audition = true): string {
+    const tr = this.state.tracks[idx];
+    if (!tr) return "";
+    this.selectedTrackIdx = idx;
+    if (tr.kind !== "drum" && this.laneMode === "vel") this.laneMode = "note";
+    if (audition) this.auditionStep(tr, 0);
+    this.render();
+    return tr.name;
+  }
+
+  toggleMute(idx: number): string {
+    const tr = this.state.tracks[idx];
+    if (!tr) return "";
+    tr.mute = !tr.mute;
+    this.emit("eu-mute");
+    return `${tr.name} ${tr.mute ? "muted" : "on"}`;
+  }
+
+  nudge(field: "steps" | "pulses" | "rotate", d: number): string {
+    const tr = this.selectedTrack();
+    if (!tr) return "";
+    if (field === "steps") {
+      tr.steps = Math.max(1, Math.min(EUCLID_MAX_STEPS, tr.steps + d));
+      if (tr.pulses > tr.steps) tr.pulses = tr.steps;
+      tr.rotate = tr.rotate % tr.steps;
+    } else if (field === "pulses") {
+      tr.pulses = Math.max(0, Math.min(tr.steps, tr.pulses + d));
+      tr.overrides.fill(0);
+    } else {
+      tr.rotate = (((tr.rotate + d) % tr.steps) + tr.steps) % tr.steps;
+    }
+    this.emit(`eu-${field}`);
+    return `${tr.name}: ${tr.steps} steps · ${tr.pulses} pulses · rotate ${tr.rotate}`;
+  }
+
+  stepSound(d: number): string {
+    const tr = this.selectedTrack();
+    if (!tr) return "";
+    const list = euclidPatchesForKind(tr.kind);
+    const cur = Math.max(0, list.findIndex((p) => p.id === tr.synth.patch));
+    const next = list[(cur + d + list.length) % list.length]!;
+    applyEuclidPatch(tr, next.id);
+    this.auditionStep(tr, 0);
+    this.emit("eu-patch");
+    return `${tr.name} → ${next.name}`;
+  }
+
+  randomSound(): string {
+    const tr = this.selectedTrack();
+    if (!tr) return "";
+    const next = randomizeEuclidTrackSound(tr);
+    this.auditionStep(tr, 0);
+    this.emit("eu-patch");
+    return `${tr.name} → ${next.name}`;
+  }
+
+  mutate(): string {
+    mutateEuclidMelody(this.state);
+    this.emit("eu-mutate");
+    return "Fresh in-key melody";
+  }
+
+  octave(d: number): string {
+    const tr = this.selectedTrack();
+    if (!tr) return "";
+    if (tr.kind === "drum") {
+      tr.synth.tune = Math.max(-12, Math.min(12, (tr.synth.tune ?? 0) + d));
+      this.auditionStep(tr, 0);
+      this.emit("eu-tune");
+      return `${tr.name} tune ${tr.synth.tune > 0 ? "+" : ""}${tr.synth.tune} st`;
+    }
+    tr.baseOctave = Math.max(1, Math.min(5, tr.baseOctave + d));
+    this.auditionStep(tr, 0);
+    this.emit("eu-oct");
+    return `${tr.name} octave ${tr.baseOctave}`;
+  }
+
+  clearSelected(): string {
+    const tr = this.selectedTrack();
+    if (!tr) return "";
+    tr.pulses = 0;
+    tr.overrides.fill(0);
+    this.emit();
+    return `Cleared ${tr.name}`;
+  }
+
+  transpose(d: number): string {
+    this.state.transpose = Math.max(-12, Math.min(12, this.state.transpose + d));
+    this.emit("eu-transpose");
+    return `Transpose ${this.state.transpose > 0 ? "+" : ""}${this.state.transpose} st`;
+  }
+
+  auditionSelected(): void {
+    const tr = this.selectedTrack();
+    if (tr) this.auditionStep(tr, 0);
   }
 
   /** Serializes current state with pre-resolved MIDI & chord notes for zero-allocation EngineHost playback. */
@@ -294,9 +418,17 @@ export class EuclidPanelController {
     return this.laneMode;
   }
 
-  private emit(): void {
+  private emit(key = ""): void {
     this.render();
-    this.cb.onStateChange(this.state);
+    this.commitChange(key);
+  }
+
+  /** Hands the new state plus the previous committed state to main.ts (Undo, Save, engine). */
+  private commitChange(key = ""): void {
+    const prev = this.committed;
+    this.committed = JSON.stringify(this.state);
+    if (prev === this.committed) return;
+    this.cb.onStateChange(this.state, prev, key);
   }
 
   private auditionStep(tr: EuclidTrack, stepIdx: number): void {
@@ -524,7 +656,7 @@ export class EuclidPanelController {
         const v = parseFloat(inp.value);
         out.textContent = fmt(v);
         onChange(v);
-        this.cb.onStateChange(this.state);
+        this.commitChange(`eu-slider-${id}`);
       });
       wrap.append(sp, inp);
       return wrap;
@@ -719,7 +851,7 @@ export class EuclidPanelController {
       } else if (mode === "gate") {
         tr.gate[idx] = Math.round((0.15 + norm * 1.45) * 100) / 100;
       }
-      this.emit();
+      this.emit("eu-lane");
     };
 
     for (let i = 0; i < tr.steps; i++) {
