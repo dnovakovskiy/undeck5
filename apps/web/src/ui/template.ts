@@ -267,6 +267,79 @@ export function template(o: TemplateOptions): string {
     </div>
   </section>
 
+  <section class="panel drawer midi-controller-drawer" id="midi-controller-drawer" aria-label="MIDI Controller">
+    <div class="drawer-head">
+      <div class="mc-head-left">
+        <h2>MIDI Controller <kbd class="mm-kbd keys-only">⌥K</kbd></h2>
+        <span id="mc-status-pill" class="mc-status-pill" data-state="idle">Waiting for USB MIDI (plug in Oxygen Pro Mini)</span>
+      </div>
+      <div class="mm-head-actions">
+        <button id="mc-calibrate" type="button" class="small mc-cal-btn" title="Guided 8-step Learn for Knobs 1-4 and Faders 1-4">⚡ Quick calibrate</button>
+        <button id="mc-reset" type="button" class="small">Reset</button>
+        <button id="mc-close" type="button" class="small" aria-label="Close MIDI controller">Done</button>
+      </div>
+    </div>
+    <div class="mc-top-row">
+      <label class="mc-field" for="mc-port">
+        <span>Device</span>
+        <div class="mc-port-wrap">
+          <select id="mc-port" aria-label="MIDI controller input device"><option value="all">Auto: All MIDI inputs (0)</option></select>
+          <button id="mc-refresh" type="button" class="small" title="Scan USB MIDI devices">Scan</button>
+        </div>
+      </label>
+      <label class="mc-field" for="mc-preset">
+        <span>Hardware map</span>
+        <select id="mc-preset" aria-label="MIDI controller preset">
+          <option value="oxygen-pro-mini">M-Audio Oxygen Pro Mini (Preset)</option>
+          <option value="oxygen-pro-daw">Oxygen Pro Mini (DAW / Mackie)</option>
+          <option value="generic-gm">Generic GM / Pad Controller</option>
+          <option value="custom">Custom (Learned)</option>
+        </select>
+      </label>
+      <label class="mc-field" for="mc-pad-role">
+        <span>8 RGB Pads mode</span>
+        <select id="mc-pad-role" aria-label="MIDI pad performance mode">
+          <option value="dj_live">DJ Live (follows active machine)</option>
+          <option value="drums">8-Pad Drum Kit (always drums)</option>
+          <option value="mutes">Euclid Track Mutes + Drop</option>
+        </select>
+      </label>
+      <div class="mc-toggles">
+        <label class="switch" for="mc-keys-on"><input id="mc-keys-on" type="checkbox" checked /><span>32 Keys → Synth</span></label>
+        <label class="switch" for="mc-keys-scale"><input id="mc-keys-scale" type="checkbox" checked /><span>Scale-lock keys</span></label>
+      </div>
+    </div>
+    <div class="mc-monitor" role="status" aria-live="polite">
+      <span class="mc-monitor-lbl">MIDI IN</span>
+      <span id="mc-monitor-text" class="mc-monitor-text" data-learning="false">Waiting for MIDI input (or click pads/sliders below to test)</span>
+      <button id="mc-learn-cancel" type="button" class="small" hidden>Cancel learn</button>
+    </div>
+    <div class="mc-grid">
+      <div class="mc-pads-wrap">
+        <div class="mc-section-head">
+          <strong>8 RGB Pads</strong>
+          <div class="mc-bank-btns" role="group" aria-label="Pad bank">
+            <button id="mc-bank-a" type="button" class="toggle small" aria-pressed="true">Bank A (1–8)</button>
+            <button id="mc-bank-b" type="button" class="toggle small" aria-pressed="false">Bank B (9–16)</button>
+          </div>
+        </div>
+        <div id="mc-pads" class="mc-pads"></div>
+      </div>
+      <div class="mc-cc-cols">
+        <div class="mc-cc-col">
+          <div class="mc-section-head"><strong>4 Knobs (Synth / RMX)</strong></div>
+          <div id="mc-knobs" class="mc-cc-list"></div>
+        </div>
+        <div class="mc-cc-col">
+          <div class="mc-section-head"><strong>4 Faders (Club Bus &amp; Mix)</strong></div>
+          <div id="mc-faders" class="mc-cc-list"></div>
+        </div>
+      </div>
+    </div>
+    <div id="mc-transport" class="mc-transport"></div>
+    <p class="hint mc-tip">Tip: plug Oxygen Pro Mini via USB-C in Chrome or Edge. Pads work right away in Preset mode (Bank A/B). If knobs or faders send different CCs on your friend's preset, hit <strong>⚡ Quick calibrate</strong> to map all 8 in 8 seconds.</p>
+  </section>
+
   <section class="panel transport devbar" aria-label="Pattern tools">
     <div class="tools">
       <span class="devbar-title" id="devbar-title">TR Drums</span>
@@ -277,6 +350,7 @@ export function template(o: TemplateOptions): string {
         <option value="">Kit…</option>${kitOptions}
       </select>
       <button id="samples-open-btn" type="button" class="samples-open-btn" title="Use your own Native Instruments or WAV drum sounds">My sounds</button>
+      <button id="midi-ctrl-btn" type="button" class="midi-ctrl-btn"${o.single ? " hidden" : ""} aria-expanded="false" aria-controls="midi-controller-drawer" data-connected="false" title="M-Audio Oxygen Pro Mini &amp; USB MIDI Controller (⌥K)"><i class="mc-led" aria-hidden="true"></i><span id="midi-ctrl-label">MIDI</span></button>
       <button id="feel-btn" type="button" class="toggle feel-btn" aria-pressed="false" aria-controls="feel-drawer" title="Swing, accent and flam amount">Feel</button>
       <button id="flam-mode" type="button" class="toggle tr-only" aria-pressed="false" title="While on, tapping a step toggles its flam">Flam edit</button>
       <span class="tools-spacer" aria-hidden="true"></span>

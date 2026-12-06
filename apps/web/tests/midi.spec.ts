@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chooseSource, engineTempo, expectClean, expectPlayheadAdvances, guard, play } from "./support/helpers";
+import { chooseSource, engineTempo, expectClean, expectPlayheadAdvances, guard, peakDb, play } from "./support/helpers";
 
 test.afterEach(({ page }) => expectClean(page));
 
@@ -90,5 +90,125 @@ test("MIDI clock at 125 BPM: engine follows and locks", async ({ page }) => {
   await expect(page.locator("#clock")).toHaveAttribute("data-lock", "internal");
   await expect(page.locator("#bpm")).toBeEnabled();
   expect(Math.abs(Number(await page.locator("#bpm").inputValue()) - 125)).toBeLessThan(0.5);
+  expect(errors).toEqual([]);
+});
+
+test("M-Audio Oxygen Pro Mini: dual-port auto-detect, RGB pads, knobs, faders, mod wheel, scale-locked keys, transport, and MIDI Learn persistence", async ({
+  page,
+}) => {
+  const errors = guard(page);
+  await page.addInitScript(() => {
+    type MidiFn = (e: { data: Uint8Array; timeStamp: number }) => void;
+    const makePort = (id: string, name: string, manufacturer: string) => {
+      const listeners = new Set<MidiFn>();
+      return {
+        id,
+        name,
+        manufacturer,
+        state: "connected",
+        type: "input",
+        onmidimessage: null as MidiFn | null,
+        addEventListener(type: string, fn: MidiFn) {
+          if (type === "midimessage") listeners.add(fn);
+        },
+        removeEventListener(type: string, fn: MidiFn) {
+          if (type === "midimessage") listeners.delete(fn);
+        },
+        emit(bytes: number[]) {
+          const ev = { data: Uint8Array.from(bytes), timeStamp: performance.now() };
+          for (const fn of listeners) fn(ev);
+          this.onmidimessage?.(ev);
+        },
+      };
+    };
+    const usbPort = makePort("oxy-usb", "Oxygen Pro Mini USB MIDI", "M-Audio");
+    const mackiePort = makePort("oxy-mackie", "Oxygen Pro Mini Mackie/HUI", "M-Audio");
+    (window as unknown as { __oxySend: (port: "usb" | "mackie", bytes: number[]) => void }).__oxySend = (
+      port,
+      bytes,
+    ) => {
+      (port === "mackie" ? mackiePort : usbPort).emit(bytes);
+    };
+    Object.defineProperty(navigator, "requestMIDIAccess", {
+      configurable: true,
+      value: async () => ({
+        inputs: new Map([
+          [usbPort.id, usbPort],
+          [mackiePort.id, mackiePort],
+        ]),
+        outputs: new Map(),
+        sysexEnabled: false,
+        addEventListener() {},
+        onstatechange: null,
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page.locator("#mode-euclid").click();
+  await page.locator("#eu-preset").selectOption("amsterdam-house");
+
+  // Open MIDI Controller drawer via button -> auto-detects Oxygen Pro Mini
+  await page.locator("#midi-ctrl-btn").click();
+  await expect(page.locator("#midi-controller-drawer")).toHaveClass(/open/);
+  await expect(page.locator("#midi-ctrl-label")).toHaveText("MIDI · Oxygen");
+  await expect(page.locator("#midi-ctrl-btn")).toHaveAttribute("data-connected", "true");
+  await expect(page.locator("#mc-status-pill")).toContainText(/M-Audio Oxygen Pro Mini/i);
+
+  const send = (port: "usb" | "mackie", bytes: number[]) =>
+    page.evaluate(([p, b]) => (window as unknown as { __oxySend: (p: string, b: number[]) => void }).__oxySend(p, b), [
+      port,
+      bytes,
+    ] as const);
+
+  // 1. Mackie Transport Play starts playback
+  await send("mackie", [0x90, 94, 127]);
+  await expect(page.locator("#play")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => peakDb(page), { timeout: 10_000 }).toBeGreaterThan(-35);
+
+  // 2. Bank A RGB Pads on Ch 10 (0x99): Pad 5 (Note 40) drops Kick, Pad 8 (Note 43) brings Full Drop, Pad 7 (Note 42) swaps bass
+  await send("usb", [0x99, 40, 112]);
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).toHaveClass(/muted/);
+  await expect(page.locator("#mc-monitor-text")).toContainText(/Kick dropped/i);
+
+  await send("usb", [0x99, 43, 120]);
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).not.toHaveClass(/muted/);
+
+  await send("usb", [0x99, 42, 108]);
+  await expect(page.locator('.eu-row[data-eu-track="bass"] .eu-row-patch')).toHaveValue("sub_rumble");
+
+  // 3. Faders 1 & 2 (CC 12, CC 13) drive Master Sidechain Pump & Club Glue; Mod Wheel (CC 1) drives RMX Scene FX
+  await send("usb", [0xb0, 12, 102]);
+  await expect(page.locator("#mm-pump-out")).toHaveText("80%");
+  await send("usb", [0xb0, 13, 89]);
+  await expect(page.locator("#mm-glue-out")).toHaveText("70%");
+  await send("usb", [0xb0, 1, 96]);
+  await expect(page.locator("#mc-monitor-text")).toContainText(/RMX Scene Riser 76%/i);
+
+  // 4. 32 Mini-Keys on Ch 1 (C#4 = 61) snap to D Dorian (D or C) with Scale-Lock ON
+  await send("usb", [0x90, 61, 104]);
+  await expect(page.locator("#mc-monitor-text")).toContainText(/Acid Bass/i);
+
+  // 5. 1-Click MIDI Learn on Knob 1 -> bind custom CC 28 and verify persistence across reload
+  await page.locator('[data-mc-learn-knob="0"]').click();
+  await expect(page.locator("#mc-monitor-text")).toHaveAttribute("data-learning", "true");
+  await send("usb", [0xb0, 28, 84]);
+  await expect(page.locator("#mc-monitor-text")).toHaveAttribute("data-learning", "false");
+  await expect(page.locator("#mc-knobs")).toContainText("CC 28");
+
+  // 6. Switch to Pattern Player -> pad labels update contextually to Buildups & DROP
+  await page.locator("#mode-traktor").click();
+  await expect(page.locator("#mc-pads")).toContainText("Echo Riser");
+  await expect(page.locator("#mc-pads")).toContainText("DROP!");
+
+  // 7. Mackie Stop halts playback
+  await send("mackie", [0x90, 93, 127]);
+  await expect(page.locator("#play")).toHaveAttribute("aria-pressed", "false");
+
+  // Reload and confirm learned CC 28 persisted in localStorage
+  await page.reload();
+  await page.locator("#midi-ctrl-btn").click();
+  await expect(page.locator("#mc-knobs")).toContainText("CC 28");
+
   expect(errors).toEqual([]);
 });

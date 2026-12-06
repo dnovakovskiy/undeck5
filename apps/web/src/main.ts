@@ -53,6 +53,12 @@ import { RmxPanel } from "./ui/rmx-panel";
 import { SampleBankController } from "./ui/sample-bank";
 import { EuclidPanelController } from "./ui/euclid-panel";
 import {
+  formatMidiNote,
+  MidiControllerEngine,
+  quantizeMidiToScale,
+} from "./midi-controller";
+import { MidiControllerPanel, type MidiPanelContextInfo } from "./ui/midi-controller-panel";
+import {
   applyEuclidPatch,
   CC0_KITS,
   defaultEuclidState,
@@ -994,12 +1000,13 @@ function renderSampleButtons(): void {
 
 // ---- drawers (Settings, Clock & sync, Share, Feel), keyboard-hint overlay & first-run tip ----
 
-type DrawerId = "settings" | "clock" | "share" | "mixer";
+type DrawerId = "settings" | "clock" | "share" | "mixer" | "midiCtrl";
 const DRAWERS: Readonly<Record<DrawerId, { panel: string; trigger: string }>> = {
   settings: { panel: "settings-drawer", trigger: "settings-btn" },
   clock: { panel: "clock", trigger: "sync-pill" },
   share: { panel: "share-panel", trigger: "share" },
   mixer: { panel: "master-mixer-drawer", trigger: "master-mixer-btn" },
+  midiCtrl: { panel: "midi-controller-drawer", trigger: "midi-ctrl-btn" },
 };
 
 const euclid = new EuclidPanelController($("euclid-panel"), savedEuclidInit ?? defaultEuclidState(), {
@@ -1237,6 +1244,528 @@ $("clock-close").addEventListener("click", () => setDrawer("clock", false));
 $("share-close").addEventListener("click", () => setDrawer("share", false));
 $("master-mixer-btn").addEventListener("click", () => setDrawer("mixer", !isDrawerOpen("mixer")));
 $("mm-close").addEventListener("click", () => setDrawer("mixer", false));
+$("midi-ctrl-btn").addEventListener("click", () => {
+  const open = !isDrawerOpen("midiCtrl");
+  setDrawer("midiCtrl", open);
+  if (open) {
+    midiCtrlPanel.render();
+    void midiCtrlPanel.connectMidi(false);
+  }
+});
+$("mc-close").addEventListener("click", () => {
+  midiCtrl.cancelLearn();
+  setDrawer("midiCtrl", false);
+});
+
+// ---- M-Audio Oxygen Pro Mini & Universal Web MIDI Controller ----
+
+const MIDI_DRUM_VOICES_8: readonly VoiceId[] = [
+  "kick",
+  "snare",
+  "clap",
+  "closed_hat",
+  "open_hat",
+  "rim",
+  "low_tom",
+  "cowbell",
+];
+const MIDI_DRUM_LABELS_8 = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Rimshot", "Low Tom", "Cowbell"] as const;
+const MIDI_BUILDUPS_4: readonly BuildupMacroId[] = ["echo_hpf", "noise_filter", "spiral_roll", "sub_reverb"];
+let midiTrkPatCursor = 0;
+
+function activeMidiSurface(): "euclid" | "traktor" | "djs" | "rmx" | "sequencer" {
+  if (surfaceMode === "booth") {
+    return boothHotkeyFocus === "rmx" ? "rmx" : boothLeftDeck;
+  }
+  return surfaceMode;
+}
+
+function getMidiContextInfo(): MidiPanelContextInfo {
+  const surf = activeMidiSurface();
+  const role = midiCtrl.currentMapping.padRole;
+  const euSt = euclid.getState();
+  const selTr = euSt.tracks[euclid.selected.idx] ?? euSt.tracks[4] ?? euSt.tracks[0];
+  const rmxSt = rmx.current;
+
+  let padLabels: string[];
+  if (role === "drums") {
+    padLabels = [
+      ...MIDI_DRUM_LABELS_8,
+      "Mid Tom",
+      "High Tom",
+      "Drop Kick",
+      "Mutate",
+      "Swap Bass",
+      "Full Drop",
+      "Kill Lows",
+      "Play/Stop",
+    ];
+  } else if (role === "mutes") {
+    padLabels = [
+      "Mute Kick",
+      "Mute Clap",
+      "Mute Hat",
+      "Mute Perc",
+      "Mute Bass",
+      "Mute Arp",
+      "Mute Dub",
+      "Full Drop",
+      "Kick Hit",
+      "Clap Hit",
+      "Hat Hit",
+      "Perc Hit",
+      "Drop Kick",
+      "Mutate",
+      "Swap Bass",
+      "Key-Lock",
+    ];
+  } else if (surf === "euclid") {
+    padLabels = [
+      "Kick",
+      "Clap",
+      "Closed Hat",
+      "Rim / Perc",
+      "Drop Kick",
+      "Mutate",
+      "Swap Bass",
+      "Full Drop",
+      "Mute Kick",
+      "Mute Clap",
+      "Mute Hat",
+      "Mute Perc",
+      "Mute Bass",
+      "Mute Arp",
+      "Mute Dub",
+      "Key-Lock",
+    ];
+  } else if (surf === "traktor") {
+    padLabels = [
+      "Echo Riser",
+      "Noise Sweep",
+      "Snare Roll",
+      "Reverb Wash",
+      "DROP!",
+      "Kick Off",
+      "Ducking",
+      "Next Pattern",
+      "Pattern 1",
+      "Pattern 2",
+      "Pattern 3",
+      "Pattern 4",
+      "Pattern 5",
+      "Pattern 6",
+      "Pattern 7",
+      "Pattern 8",
+    ];
+  } else if (surf === "djs") {
+    padLabels = Array.from({ length: 16 }, (_, i) => `DJS Pad ${i + 1}`);
+  } else if (surf === "rmx") {
+    padLabels = [
+      "Kill Lows",
+      "Kill Mids",
+      "Kill Highs",
+      "Release FX",
+      "X-Pad Kick",
+      "X-Pad Snare",
+      "X-Pad Clap",
+      "X-Pad Hat",
+      "Reset RMX",
+      "Drop Kick",
+      "Mutate",
+      "Swap Bass",
+      "Full Drop",
+      "Low Cut EU",
+      "RMX Bypass",
+      "Play/Stop",
+    ];
+  } else {
+    padLabels = [
+      ...MIDI_DRUM_LABELS_8,
+      "Mid Tom",
+      "High Tom",
+      "Hold Fill",
+      "Auto-Fill",
+      "Variation",
+      "Humanize",
+      "Drop Kick",
+      "Full Drop",
+    ];
+  }
+
+  const knobLabels =
+    surf === "rmx"
+      ? ["Scene Main", "Scene Sub", "Iso Low", "Iso High"]
+      : selTr?.kind === "drum"
+        ? [`${selTr.name} Tune`, "Decay", "Punch", "Dub Echo"]
+        : [`${selTr?.name ?? "Bass"} Cutoff`, "Resonance", "Space", "Dub Echo"];
+
+  const knobValues =
+    surf === "rmx"
+      ? [
+          rmxSt.sceneAmount,
+          rmxSt.sceneSub,
+          Math.max(0, Math.min(1, (rmxSt.isoLow + 48) / 54)),
+          Math.max(0, Math.min(1, (rmxSt.isoHigh + 48) / 54)),
+        ]
+      : selTr?.kind === "drum"
+        ? [((selTr.synth.tune ?? 0) + 12) / 24, selTr.synth.decay, selTr.synth.drive, selTr.synth.echo]
+        : [selTr?.synth.cutoff ?? 0.5, selTr?.synth.reso ?? 0.35, selTr?.synth.space ?? 0.3, selTr?.synth.echo ?? 0.2];
+
+  const faderLabels = ["Sidechain Pump", "Club Glue", "Euclid Vol", "Drums Vol"];
+  const faderValues = [
+    masterBusFeel.pump,
+    masterBusFeel.glue,
+    Math.min(1, masterMixer.euclid.level / 1.25),
+    Math.min(1, masterMixer.tr.level / 1.25),
+  ];
+
+  return { padLabels, knobLabels, faderLabels, knobValues, faderValues };
+}
+
+const midiCtrl = new MidiControllerEngine({
+  onPadDown(padIdx, velocity, timeStamp) {
+    const role = midiCtrl.currentMapping.padRole;
+    const surf = activeMidiSurface();
+    const fireDrum = (v: VoiceId, lbl: string) => {
+      void audio.triggerVoice(v, velocity).catch(() => {});
+      return lbl;
+    };
+
+    if (role === "drums") {
+      if (padIdx < 8) return fireDrum(MIDI_DRUM_VOICES_8[padIdx]!, MIDI_DRUM_LABELS_8[padIdx]!);
+      if (padIdx === 8) return fireDrum("mid_tom", "Mid Tom");
+      if (padIdx === 9) return fireDrum("high_tom", "High Tom");
+      if (padIdx === 10) return evolveExternalGroove("drop_kick");
+      if (padIdx === 11) return evolveExternalGroove("mutate");
+      if (padIdx === 12) return evolveExternalGroove("swap_bass");
+      if (padIdx === 13) return evolveExternalGroove("full_drop");
+      if (padIdx === 14) {
+        const next = !rmx.current.killLow;
+        rmx.patchState({ killLow: next });
+        return next ? "Kill Lows ON" : "Lows Back";
+      }
+      void togglePlay();
+      return "Play / Stop";
+    }
+
+    if (role === "mutes") {
+      if (padIdx < 7) return euclid.toggleMute(padIdx);
+      if (padIdx === 7) return evolveExternalGroove("full_drop");
+      if (padIdx === 8) return fireDrum("kick", "Kick");
+      if (padIdx === 9) return fireDrum("clap", "Clap");
+      if (padIdx === 10) return fireDrum("closed_hat", "Closed Hat");
+      if (padIdx === 11) return fireDrum("rim", "Rim / Perc");
+      if (padIdx === 12) return evolveExternalGroove("drop_kick");
+      if (padIdx === 13) return evolveExternalGroove("mutate");
+      if (padIdx === 14) return evolveExternalGroove("swap_bass");
+      const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+      st.keyLockKick = !st.keyLockKick;
+      euclid.setState(st, true);
+      return st.keyLockKick ? "Key-lock Kick ON" : "Key-lock Kick OFF";
+    }
+
+    // DJ Live (Context-Aware)
+    if (surf === "euclid") {
+      if (padIdx === 0) return fireDrum("kick", "Kick");
+      if (padIdx === 1) return fireDrum("clap", "Clap");
+      if (padIdx === 2) return fireDrum("closed_hat", "Closed Hat");
+      if (padIdx === 3) return fireDrum("rim", "Rim / Perc");
+      if (padIdx === 4) return evolveExternalGroove("drop_kick");
+      if (padIdx === 5) return evolveExternalGroove("mutate");
+      if (padIdx === 6) return evolveExternalGroove("swap_bass");
+      if (padIdx === 7) return evolveExternalGroove("full_drop");
+      if (padIdx >= 8 && padIdx < 15) return euclid.toggleMute(padIdx - 8);
+      const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+      st.keyLockKick = !st.keyLockKick;
+      euclid.setState(st, true);
+      return st.keyLockKick ? "Key-lock Kick ON" : "Key-lock Kick OFF";
+    }
+
+    if (surf === "traktor") {
+      if (padIdx < 4) {
+        const m = MIDI_BUILDUPS_4[padIdx]!;
+        traktor.engageBuildup(m, true);
+        return `Buildup: ${m}`;
+      }
+      if (padIdx === 4) {
+        traktor.releaseIntoDrop();
+        return "DROP!";
+      }
+      if (padIdx === 5) return traktor.toggleKickCut() ? "Kick Off" : "Kick On";
+      if (padIdx === 6) return traktor.toggleDucking() ? "Ducking On" : "Ducking Off";
+      if (padIdx === 7) {
+        midiTrkPatCursor = (midiTrkPatCursor + 1) % 12;
+        return traktor.selectPattern(midiTrkPatCursor);
+      }
+      return traktor.selectPattern(padIdx - 8);
+    }
+
+    if (surf === "djs") {
+      return djs.triggerPadFromKey(padIdx, false, timeStamp);
+    }
+
+    if (surf === "rmx") {
+      if (padIdx === 0) {
+        const next = !rmx.current.killLow;
+        rmx.patchState({ killLow: next });
+        return next ? "Kill Lows" : "Lows On";
+      }
+      if (padIdx === 1) {
+        const next = !rmx.current.killMid;
+        rmx.patchState({ killMid: next });
+        return next ? "Kill Mids" : "Mids On";
+      }
+      if (padIdx === 2) {
+        const next = !rmx.current.killHigh;
+        rmx.patchState({ killHigh: next });
+        return next ? "Kill Highs" : "Highs On";
+      }
+      if (padIdx === 3) {
+        rmx.setReleaseLever(true);
+        return "Release FX Hold";
+      }
+      if (padIdx >= 4 && padIdx < 8) {
+        const v = (["kick", "snare", "clap", "closed_hat"] as const)[padIdx - 4]!;
+        void audio.triggerRmxPad(v, rmx.current.xpadPitch, velocity, timeStamp).catch(() => {});
+        return `X-Pad ${v}`;
+      }
+      if (padIdx === 8) {
+        rmx.reset();
+        return "Reset RMX";
+      }
+      if (padIdx === 9) return evolveExternalGroove("drop_kick");
+      if (padIdx === 10) return evolveExternalGroove("mutate");
+      if (padIdx === 11) return evolveExternalGroove("swap_bass");
+      if (padIdx === 12) return evolveExternalGroove("full_drop");
+      if (padIdx === 13) {
+        mixerEdit("mc-lowcut", () => (masterMixer.euclid.lowCut = !masterMixer.euclid.lowCut));
+        return masterMixer.euclid.lowCut ? "Euclid Low Cut ON" : "Euclid Low Cut OFF";
+      }
+      if (padIdx === 14) {
+        toggleRmxPower();
+        return powerRmx ? "RMX ON" : "RMX Bypassed";
+      }
+      void togglePlay();
+      return "Play / Stop";
+    }
+
+    // TR Drums
+    if (padIdx < 8) return fireDrum(MIDI_DRUM_VOICES_8[padIdx]!, MIDI_DRUM_LABELS_8[padIdx]!);
+    if (padIdx === 8) return fireDrum("mid_tom", "Mid Tom");
+    if (padIdx === 9) return fireDrum("high_tom", "High Tom");
+    if (padIdx === 10) {
+      spec.fill = true;
+      commit({ skipUrlHash: true, markModified: false });
+      return "Hold Fill";
+    }
+    if (padIdx === 11) {
+      triggerAutoFillAction();
+      return "Auto-Fill";
+    }
+    if (padIdx === 12) {
+      triggerMutateAction();
+      return "Variation";
+    }
+    if (padIdx === 13) {
+      triggerHumanizeAction();
+      return "Humanize";
+    }
+    if (padIdx === 14) return evolveExternalGroove("drop_kick");
+    return evolveExternalGroove("full_drop");
+  },
+
+  onPadUp(padIdx) {
+    const role = midiCtrl.currentMapping.padRole;
+    if (role !== "dj_live") return;
+    const surf = activeMidiSurface();
+    if (surf === "traktor" && padIdx < 4) {
+      traktor.onBuildupInputUp(MIDI_BUILDUPS_4[padIdx]!);
+    } else if (surf === "rmx" && padIdx === 3) {
+      rmx.setReleaseLever(false);
+    } else if (surf === "djs") {
+      djs.releaseKeyHold();
+    } else if (surf === "sequencer" && padIdx === 10 && spec.fill) {
+      spec.fill = false;
+      commit({ skipUrlHash: true, markModified: false });
+    }
+  },
+
+  onKnob(knobIdx, value01) {
+    const surf = activeMidiSurface();
+    if (surf === "rmx") {
+      if (knobIdx === 0) {
+        rmx.patchState({ sceneAmount: value01 });
+        return `RMX Scene ${Math.round(value01 * 100)}%`;
+      }
+      if (knobIdx === 1) {
+        rmx.patchState({ sceneSub: value01 });
+        return `RMX Sub ${Math.round(value01 * 100)}%`;
+      }
+      if (knobIdx === 2) {
+        const db = Math.round(-48 + value01 * 54);
+        rmx.patchState({ isoLow: db });
+        return `Iso Low ${db} dB`;
+      }
+      const db = Math.round(-48 + value01 * 54);
+      rmx.patchState({ isoHigh: db });
+      return `Iso High ${db} dB`;
+    }
+
+    const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+    const tr = st.tracks[euclid.selected.idx] ?? st.tracks[4] ?? st.tracks[0];
+    if (!tr) return "";
+    let label = "";
+    if (tr.kind === "drum") {
+      if (knobIdx === 0) {
+        tr.synth.tune = Math.round(-12 + value01 * 24);
+        label = `${tr.name} Tune ${tr.synth.tune > 0 ? "+" : ""}${tr.synth.tune} st`;
+      } else if (knobIdx === 1) {
+        tr.synth.decay = Math.max(0.1, value01);
+        label = `${tr.name} Decay ${Math.round(value01 * 100)}%`;
+      } else if (knobIdx === 2) {
+        tr.synth.drive = value01;
+        label = `${tr.name} Punch ${Math.round(value01 * 100)}%`;
+      } else {
+        tr.synth.echo = value01;
+        label = `${tr.name} Echo ${Math.round(value01 * 100)}%`;
+      }
+    } else {
+      if (knobIdx === 0) {
+        tr.synth.cutoff = 0.05 + value01 * 0.95;
+        label = `${tr.name} Cutoff ${Math.round(tr.synth.cutoff * 100)}%`;
+      } else if (knobIdx === 1) {
+        tr.synth.reso = value01 * 0.92;
+        label = `${tr.name} Reso ${Math.round(tr.synth.reso * 100)}%`;
+      } else if (knobIdx === 2) {
+        tr.synth.space = value01;
+        label = `${tr.name} Space ${Math.round(value01 * 100)}%`;
+      } else {
+        tr.synth.echo = value01;
+        label = `${tr.name} Echo ${Math.round(value01 * 100)}%`;
+      }
+    }
+    euclid.setState(st, false);
+    pushEuclidToEngine();
+    return label;
+  },
+
+  onFader(faderIdx, value01) {
+    if (faderIdx === 0) {
+      masterBusFeel.pump = value01;
+      renderMasterMixer();
+      pushMasterMixerRouting();
+      return `Sidechain Pump ${Math.round(value01 * 100)}%`;
+    }
+    if (faderIdx === 1) {
+      masterBusFeel.glue = value01;
+      renderMasterMixer();
+      pushMasterMixerRouting();
+      return `Club Glue ${Math.round(value01 * 100)}%`;
+    }
+    if (faderIdx === 2) {
+      masterMixer.euclid.level = Math.round(value01 * 125) / 100;
+      renderMasterMixer();
+      pushMasterMixerRouting();
+      return `Euclid Vol ${Math.round(masterMixer.euclid.level * 100)}%`;
+    }
+    const lvl = Math.round(value01 * 125) / 100;
+    masterMixer.tr.level = lvl;
+    masterMixer.traktor.level = lvl;
+    masterMixer.djs.level = lvl;
+    renderMasterMixer();
+    pushEnginePattern();
+    return `Drums Vol ${Math.round(lvl * 100)}%`;
+  },
+
+  onModWheel(value01) {
+    rmx.patchState({ sceneAmount: value01 });
+    return `RMX Scene Riser ${Math.round(value01 * 100)}%`;
+  },
+
+  onPitchBend(bipolar) {
+    rmx.patchState({ xpadPitch: Math.max(-1, Math.min(1, bipolar)) });
+    return `X-Pad Pitch ${Math.round(bipolar * 12)} st`;
+  },
+
+  onKeyNote(midiNote, velocity) {
+    const st = euclid.getState();
+    const sel = st.tracks[euclid.selected.idx];
+    const target =
+      sel && sel.kind !== "drum"
+        ? sel
+        : (st.tracks.find((t) => t.id === "bass") ?? st.tracks.find((t) => t.kind !== "drum"));
+    if (!target) return "";
+    let playMidi = midiNote;
+    if (target.kind === "bass" && playMidi >= 52) playMidi -= 12;
+    if (midiCtrl.currentMapping.keysScaleLock) {
+      playMidi = quantizeMidiToScale(playMidi, st.key, st.scale);
+    }
+    const chord =
+      target.kind === "dub"
+        ? ([
+            playMidi,
+            quantizeMidiToScale(playMidi + 3, st.key, st.scale),
+            quantizeMidiToScale(playMidi + 7, st.key, st.scale),
+            quantizeMidiToScale(playMidi + 10, st.key, st.scale),
+          ] as [number, number, number, number])
+        : undefined;
+    void audio
+      .auditionEuclid({
+        kind: target.kind,
+        drumVoiceIdx: target.drumVoiceIdx,
+        midi: playMidi,
+        chord,
+        vel: velocity * target.level,
+        synth: target.synth,
+      })
+      .catch(() => {});
+    return `${target.name} ${formatMidiNote(playMidi)}`;
+  },
+
+  onTransport(cmd) {
+    if (cmd === "play") {
+      if (!audio.playing) void togglePlay();
+      return "Transport Play";
+    }
+    if (cmd === "stop") {
+      if (audio.playing) void togglePlay();
+      return "Transport Stop";
+    }
+    if (cmd === "toggle") {
+      void togglePlay();
+      return audio.playing ? "Transport Stop" : "Transport Play";
+    }
+    if (cmd === "rec") {
+      if (surfaceMode === "djs") {
+        djs.toggleLiveRec();
+        return "DJS Live Rec";
+      }
+      return evolveExternalGroove("swap_bass");
+    }
+    return evolveExternalGroove("mutate");
+  },
+
+  onActivity(ev) {
+    midiCtrlPanel.onActivity(ev);
+  },
+
+  onPortsChange(ports, activeNames) {
+    midiCtrlPanel.onPortsChange(ports, activeNames);
+  },
+
+  onMappingChange(mapping) {
+    midiCtrlPanel.onMappingChange(mapping);
+  },
+
+  onLearnChange(target, rem) {
+    midiCtrlPanel.onLearnChange(target, rem);
+  },
+});
+
+const midiCtrlPanel = new MidiControllerPanel($("midi-controller-drawer"), midiCtrl, {
+  getContextInfo: getMidiContextInfo,
+  onSay: (msg) => say(msg),
+});
 $("feel-btn").addEventListener("click", () => {
   const open = !$("feel-drawer").classList.contains("open");
   $("feel-drawer").classList.toggle("open", open);
@@ -1493,6 +2022,7 @@ function setSurfaceMode(mode: SurfaceMode): void {
   djs.render();
   traktor.render();
   if (!$("euclid-panel").hidden) euclid.render();
+  if (isDrawerOpen("midiCtrl")) midiCtrlPanel.render();
 }
 
 const blurOnPointerClick = (fn: () => void) => (e: MouseEvent) => {
@@ -3063,6 +3593,16 @@ window.addEventListener("keydown", (e) => {
       traktor.releaseIntoDrop();
       return;
     }
+    if (midiCtrl.currentLearnTarget) {
+      e.preventDefault();
+      midiCtrl.cancelLearn();
+      return;
+    }
+    if (isDrawerOpen("midiCtrl")) {
+      e.preventDefault();
+      setDrawer("midiCtrl", false);
+      return;
+    }
     if (isDrawerOpen("mixer")) {
       e.preventDefault();
       setDrawer("mixer", false);
@@ -3115,6 +3655,18 @@ window.addEventListener("keydown", (e) => {
       setDrawer("mixer", open);
       if (open) renderMasterMixer();
       howTo.notifyKeyDown(e.code, `⌥M → Master mixer ${open ? "open" : "closed"}`);
+      return;
+    }
+    // Option + K -> open / close the MIDI Controller drawer (Oxygen Pro Mini)
+    if (e.code === "KeyK" && !e.shiftKey && !SINGLE) {
+      e.preventDefault();
+      const open = !isDrawerOpen("midiCtrl");
+      setDrawer("midiCtrl", open);
+      if (open) {
+        midiCtrlPanel.render();
+        void midiCtrlPanel.connectMidi(false);
+      }
+      howTo.notifyKeyDown(e.code, `⌥K → MIDI Controller ${open ? "open" : "closed"}`);
       return;
     }
     // Option + Shift + 1..4 -> Toggle ACTIVE / PASSIVE on any of the 4 machines
@@ -4721,7 +5273,18 @@ if (!SINGLE) setupPwa($<HTMLButtonElement>("install"));
 rmx.setBypassed(!powerRmx);
 audio.prepare(); // compile the core now; audio itself waits for Play
 commit({ markModified: false });
-if (!__P5_SINGLE__) void applyCc0Kit(masterBusFeel.kitPack, true);
+if (!__P5_SINGLE__) {
+  void applyCc0Kit(masterBusFeel.kitPack, true);
+  // Auto-connect USB MIDI silently if permission was already granted on this browser
+  if (midiCtrl.supported && navigator.permissions?.query) {
+    void navigator.permissions
+      .query({ name: "midi" as PermissionName })
+      .then((st) => {
+        if (st.state === "granted") void midiCtrlPanel.connectMidi(false);
+      })
+      .catch(() => {});
+  }
+}
 setPocketPage(1);
 applyPocket(pocketWanted(), false);
 booting = false;
