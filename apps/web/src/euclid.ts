@@ -140,6 +140,7 @@ export interface EuclidSynthParams {
 
 export const EUCLID_BASS_PATCHES: readonly EuclidPatchDef[] = [
   { id: "acid", name: "Acid Squelch", short: "ACID", defaults: { cutoff: 0.56, reso: 0.66, decay: 0.42, drive: 0.68, echo: 0.16, space: 0.12, slide: true } },
+  { id: "deep_house", name: "Amsterdam Deep Bass", short: "DEEP", defaults: { cutoff: 0.44, reso: 0.24, decay: 0.56, drive: 0.42, echo: 0.12, space: 0.22, slide: true } },
   { id: "sub_rumble", name: "Berlin Sub Rumble", short: "SUB", defaults: { cutoff: 0.34, reso: 0.22, decay: 0.68, drive: 0.46, echo: 0.14, space: 0.22, slide: true } },
   { id: "fm_bass", name: "FM Warehouse Bass", short: "FM", defaults: { cutoff: 0.62, reso: 0.3, decay: 0.4, drive: 0.72, echo: 0.2, space: 0.18, slide: false } },
   { id: "reese", name: "Detuned Reese", short: "REESE", defaults: { cutoff: 0.48, reso: 0.32, decay: 0.72, drive: 0.52, echo: 0.18, space: 0.42, slide: true } },
@@ -279,7 +280,39 @@ export interface EuclidState {
   scale: ScaleId;
   transpose: number; // -12..+12 semitones
   shuffleId: EuclidShuffleId;
+  /** Auto-tunes Kick & Tom voices harmonically to the active musical Key. */
+  keyLockKick?: boolean;
   tracks: EuclidTrack[];
+}
+
+export type Cc0KitId = "amsterdam-house" | "berlin-warehouse" | "uk-break" | "synth";
+
+export interface Cc0KitMeta {
+  id: Cc0KitId;
+  name: string;
+}
+
+export const CC0_KITS: readonly Cc0KitMeta[] = [
+  { id: "amsterdam-house", name: "Amsterdam House (CC0)" },
+  { id: "berlin-warehouse", name: "Berlin Warehouse (CC0)" },
+  { id: "uk-break", name: "UK Break & Sub (CC0)" },
+  { id: "synth", name: "Pure Synth (Rust DSP)" },
+];
+
+export interface MasterBusFeel {
+  kitPack: Cc0KitId;
+  /** Kick-to-synth sidechain ducking pump (0..1). */
+  pump: number;
+  /** Master club bus glue compression + analog warmth (0..1). */
+  glue: number;
+}
+
+export function defaultMasterBusFeel(): MasterBusFeel {
+  return {
+    kitPack: "berlin-warehouse",
+    pump: 0.48,
+    glue: 0.45,
+  };
 }
 
 export interface MasterDeckChannel {
@@ -378,18 +411,19 @@ export function scaleDegreeToMidi(
   return Math.max(24, Math.min(108, midi));
 }
 
-/** Returns a 3-note chord voiced cleanly inside the current scale for Dub Chord tracks. */
+/** Returns a 4-note 7th chord voiced cleanly inside the current scale for Dub / House Chord tracks. */
 export function scaleChordMidiNotes(
   degree: number,
   key: number,
   scaleId: ScaleId,
   baseOctave: number,
   transpose = 0,
-): [number, number, number] {
+): [number, number, number, number] {
   const n0 = scaleDegreeToMidi(degree, key, scaleId, baseOctave, transpose);
   const n1 = scaleDegreeToMidi(degree + 2, key, scaleId, baseOctave, transpose);
   const n2 = scaleDegreeToMidi(degree + 4, key, scaleId, baseOctave, transpose);
-  return [n0, n1, n2];
+  const n3 = scaleDegreeToMidi(degree + 6, key, scaleId, baseOctave, transpose);
+  return [n0, n1, n2, n3];
 }
 
 export function midiToName(midi: number): string {
@@ -494,6 +528,7 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
       scale: "phrygian",
       transpose: 0,
       shuffleId: "push_9x9",
+      keyLockKick: true,
       tracks: [
         mkTrack({ id: "kick", name: "Kick", kind: "drum", drumVoiceIdx: 0, steps: 16, pulses: 4, rotate: 0, level: 0.95 }),
         mkTrack({ id: "clap", name: "Clap", kind: "drum", drumVoiceIdx: 6, steps: 16, pulses: 2, rotate: 4, level: 0.78 }),
@@ -562,6 +597,88 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
           chance: [1, 1, 1, 0.92, 1, 0.85, 1, 1, 0.8, 1, 1],
           level: 0.68,
           synth: { patch: "dub_stab", cutoff: 0.46, reso: 0.52, decay: 0.58, drive: 0.42, echo: 0.84, space: 0.64, slide: false },
+        }),
+      ],
+    }),
+  },
+  {
+    id: "amsterdam-house",
+    name: "Amsterdam Evening House",
+    bpm: 124,
+    blurb: "D Dorian warm club house: MPC-3000 groove, deep woody sub bass, min7 electric piano stabs & Juno keys",
+    create: () => ({
+      presetId: "amsterdam-house",
+      key: 2, // D
+      scale: "dorian",
+      transpose: 0,
+      shuffleId: "mpc3000",
+      keyLockKick: true,
+      tracks: [
+        mkTrack({ id: "kick", name: "Kick", kind: "drum", drumVoiceIdx: 0, steps: 16, pulses: 4, rotate: 0, level: 0.96, synth: { patch: "kick_9x9", decay: 0.48, drive: 0.45 } }),
+        mkTrack({ id: "clap", name: "Clap", kind: "drum", drumVoiceIdx: 6, steps: 16, pulses: 2, rotate: 4, level: 0.82, synth: { patch: "clap_9x9", echo: 0.22 } }),
+        mkTrack({
+          id: "hat",
+          name: "Closed hat",
+          kind: "drum",
+          drumVoiceIdx: 8,
+          steps: 16,
+          pulses: 4,
+          rotate: 2,
+          vel: [0.7, 0.7, 0.92, 0.7, 0.7, 0.7, 0.95, 0.7, 0.7, 0.7, 0.9, 0.7, 0.7, 0.7, 0.96, 0.7],
+          level: 0.68,
+          synth: { patch: "hat_open", decay: 0.46 },
+        }),
+        mkTrack({
+          id: "perc",
+          name: "Rim / Perc",
+          kind: "drum",
+          drumVoiceIdx: 5,
+          steps: 16,
+          pulses: 7,
+          rotate: 1,
+          vel: [0.55, 0.85, 0.6, 0.8, 0.55, 0.88, 0.62, 0.82, 0.55, 0.86, 0.6, 0.84, 0.55, 0.82, 0.65, 0.9],
+          level: 0.62,
+          synth: { patch: "shaker", echo: 0.26 },
+        }),
+        mkTrack({
+          id: "bass",
+          name: "Acid Bass",
+          kind: "bass",
+          baseOctave: 2,
+          steps: 16,
+          pulses: 7,
+          rotate: 2,
+          notes: [0, 0, 0, 2, 0, 4, 3, 0, 0, 2, 0, 5, 4, 2, 0, 3],
+          vel: [0.9, 0.78, 0.96, 0.84, 0.8, 0.92, 0.85, 0.76, 0.94, 0.82, 0.88, 0.96, 0.84, 0.8, 0.92, 0.78],
+          gate: [0.75, 0.6, 0.95, 0.7, 0.65, 0.9, 0.8, 0.6, 0.78, 0.65, 0.95, 0.75, 0.7, 0.85, 0.75, 0.65],
+          level: 0.94,
+          synth: { patch: "deep_house", cutoff: 0.46, reso: 0.26, decay: 0.58, drive: 0.44, echo: 0.14, space: 0.24, slide: true },
+        }),
+        mkTrack({
+          id: "arp",
+          name: "Hypnotic Arp",
+          kind: "arp",
+          baseOctave: 3,
+          steps: 12,
+          pulses: 4,
+          rotate: 2,
+          notes: [4, 2, 6, 4, 7, 5, 4, 2, 6, 4, 2, 0],
+          chance: [0.85, 0.7, 0.9, 0.8, 0.95, 0.75, 0.85, 0.7, 0.9, 0.8, 0.85, 0.75],
+          level: 0.64,
+          synth: { patch: "analog_keys", cutoff: 0.58, reso: 0.28, decay: 0.62, drive: 0.22, echo: 0.56, space: 0.72, slide: false },
+        }),
+        mkTrack({
+          id: "dub",
+          name: "Dub Chord",
+          kind: "dub",
+          baseOctave: 3,
+          steps: 16,
+          pulses: 3,
+          rotate: 2,
+          notes: [0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 2, 0, 0, 4, 0],
+          vel: [0.85, 0.8, 0.92, 0.8, 0.8, 0.8, 0.88, 0.8, 0.8, 0.8, 0.8, 0.86, 0.8, 0.8, 0.9, 0.8],
+          level: 0.82,
+          synth: { patch: "lofi_keys", cutoff: 0.62, reso: 0.22, decay: 0.74, drive: 0.3, echo: 0.68, space: 0.74, slide: false },
         }),
       ],
     }),

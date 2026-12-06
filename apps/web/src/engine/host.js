@@ -315,6 +315,7 @@ export class EngineHost {
         c0: 48,
         c1: 51,
         c2: 55,
+        c3: 58,
         vel: 0.85,
         gateFrames: 2000,
         synth: null,
@@ -378,12 +379,14 @@ export class EngineHost {
         p0: 0,
         p1: 0,
         p2: 0,
+        p3: 0.11,
         p0b: 0.21,
         p1b: 0.53,
         p2b: 0.77,
         f0: 220,
         f1: 261.6,
         f2: 329.6,
+        f3: 392.0,
         atk: 0,
         env: 0,
         fEnv: 0,
@@ -442,6 +445,10 @@ export class EngineHost {
     this.euRevBufs = revLens.map((n) => new Float32Array(n));
     this.euRevPos = new Int32Array(4);
     this.euRevLp = new Float32Array(4);
+    this.busPump = 0.48;
+    this.busGlue = 0.45;
+    this.euSidechainEnv = 0;
+    this.glueEnv = 0;
     this.euTailFrames = 0;
     this.euSampleOut = new Float32Array(2);
 
@@ -535,9 +542,9 @@ export class EngineHost {
     return x - SQRT2 * v1 - v2;
   }
 
-  enqueueEuclidEvent(delayFrames, kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth) {
+  enqueueEuclidEvent(delayFrames, kind, drumVoiceIdx, midi, c0, c1, c2, c3, vel, gateFrames, synth) {
     if (delayFrames <= 0) {
-      this.fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth);
+      this.fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, c3, vel, gateFrames, synth);
       return;
     }
     let slot = null;
@@ -556,6 +563,7 @@ export class EngineHost {
     slot.c0 = c0;
     slot.c1 = c1;
     slot.c2 = c2;
+    slot.c3 = c3;
     slot.vel = vel;
     slot.gateFrames = gateFrames;
     slot.synth = synth;
@@ -610,6 +618,7 @@ export class EngineHost {
       const c0 = chord ? chord[0] : midi;
       const c1 = chord ? chord[1] : midi + 3;
       const c2 = chord ? chord[2] : midi + 7;
+      const c3 = chord && chord[3] !== undefined ? chord[3] : midi + 10;
 
       for (let r = 0; r < reps; r++) {
         const rVel = vel * (1 - r * 0.14);
@@ -621,6 +630,7 @@ export class EngineHost {
           c0,
           c1,
           c2,
+          c3,
           rVel,
           gateFrames,
           tr.synth || null,
@@ -630,12 +640,15 @@ export class EngineHost {
     }
   }
 
-  fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, vel, gateFrames, synth) {
+  fireEuclidVoice(kind, drumVoiceIdx, midi, c0, c1, c2, c3, vel, gateFrames, synth) {
     const sr = this.sampleRate;
     const patch = (synth && synth.patch) || "";
     const tuneSt = synth && Number.isFinite(+synth.tune) ? clamp(+synth.tune, -12, 12) : 0;
     const pitchRate = Math.pow(2, tuneSt / 12);
     if (kind === "drum") {
+      if (drumVoiceIdx === 0 || patch === "kick_9x9" || patch === "kick_sub" || patch === "kick_hard") {
+        this.euSidechainEnv = 1.0;
+      }
       let slot = null;
       let oldest = -1;
       for (let k = 0; k < this.euDrumPool.length; k++) {
@@ -810,12 +823,14 @@ export class EngineHost {
       slot.p0 = 0;
       slot.p1 = 0.17;
       slot.p2 = 0.41;
+      slot.p3 = 0.61;
       slot.p0b = 0.29;
       slot.p1b = 0.63;
       slot.p2b = 0.83;
       slot.f0 = 440 * Math.pow(2, (c0 - 69) / 12) * pitchRate;
       slot.f1 = 440 * Math.pow(2, (c1 - 69) / 12) * pitchRate;
       slot.f2 = 440 * Math.pow(2, (c2 - 69) / 12) * pitchRate;
+      slot.f3 = 440 * Math.pow(2, ((c3 || c0 + 10) - 69) / 12) * pitchRate;
       slot.atk = 0;
       slot.env = 1.0;
       slot.fEnv = 1.0;
@@ -845,7 +860,7 @@ export class EngineHost {
       if (!q.active) continue;
       if (q.delayFrames <= 0) {
         q.active = false;
-        this.fireEuclidVoice(q.kind, q.drumVoiceIdx, q.midi, q.c0, q.c1, q.c2, q.vel, q.gateFrames, q.synth);
+        this.fireEuclidVoice(q.kind, q.drumVoiceIdx, q.midi, q.c0, q.c1, q.c2, q.c3, q.vel, q.gateFrames, q.synth);
       } else {
         q.delayFrames--;
       }
@@ -861,10 +876,12 @@ export class EngineHost {
     let spaceSendL = 0;
     let spaceSendR = 0;
 
-    // Advance chorus LFO (0.55 Hz stereo modulation)
+    // Advance chorus LFO (0.55 Hz stereo modulation) & smooth kick sidechain duck envelope (~115 ms release)
     this.euChorusLfo += 0.55 / sr;
     if (this.euChorusLfo >= 1) this.euChorusLfo -= 1;
     const lfoSin = Math.sin(this.euChorusLfo * TWO_PI);
+    this.euSidechainEnv *= Math.exp(-1 / (0.115 * sr));
+    const scDuck = 1 - this.busPump * 0.72 * this.euSidechainEnv;
 
     // 1. Euclid Drum Pool (loaded NI/WAV sample or 13 studio club drum models)
     for (let k = 0; k < this.euDrumPool.length; k++) {
@@ -1018,7 +1035,17 @@ export class EngineHost {
         const bp = b.patch;
         let oscL = 0;
         let oscR = 0;
-        if (bp === "sub_rumble") {
+        if (bp === "deep_house") {
+          // Amsterdam evening deep house bass: velvety sub sine + warm woody 2x FM knock + mellow triangle
+          b.modPhase += dt * 2.0;
+          if (b.modPhase >= 1) b.modPhase -= 1;
+          const knockIdx = (0.55 + b.drive * 2.0) * b.fEnv * b.fEnv;
+          const body = Math.sin(b.phase * TWO_PI + knockIdx * Math.sin(b.modPhase * TWO_PI));
+          const sub = Math.sin(b.subPhase * TWO_PI);
+          const tri = 1 - 4 * Math.abs(b.phase - 0.5);
+          oscL = body * 0.64 + sub * 0.58 + tri * 0.24;
+          oscR = oscL;
+        } else if (bp === "sub_rumble") {
           const punchDt = dt * (1 + 0.45 * b.fEnv * b.fEnv * b.fEnv);
           b.phase2 += punchDt;
           if (b.phase2 >= 1) b.phase2 -= 1;
@@ -1085,7 +1112,7 @@ export class EngineHost {
           outR = v2R;
         }
         const drvGain = 1.12 + b.drive * 2.2;
-        const amp = b.atk * b.env * b.vel * 0.52;
+        const amp = b.atk * b.env * b.vel * 0.54 * scDuck;
         const dL = softClip(outL * drvGain) * amp;
         const dR = softClip(outR * drvGain) * amp;
         sumL += dL;
@@ -1233,12 +1260,15 @@ export class EngineHost {
       const dt0 = (v.f0 * pitchEnv) / sr;
       const dt1 = (v.f1 * pitchEnv * 1.003) / sr;
       const dt2 = (v.f2 * pitchEnv * 0.997) / sr;
+      const dt3 = (v.f3 * pitchEnv * 1.004) / sr;
       v.p0 += dt0;
       if (v.p0 >= 1) v.p0 -= 1;
       v.p1 += dt1;
       if (v.p1 >= 1) v.p1 -= 1;
       v.p2 += dt2;
       if (v.p2 >= 1) v.p2 -= 1;
+      v.p3 += dt3;
+      if (v.p3 >= 1) v.p3 -= 1;
 
       let chL = 0;
       let chR = 0;
@@ -1247,8 +1277,8 @@ export class EngineHost {
           Math.sin(p * TWO_PI) * 0.55 +
           Math.sin(p * 2 * TWO_PI) * 0.36 +
           Math.sin(p * 3 * TWO_PI) * (0.22 + 0.2 * v.fEnv);
-        chL = (org(v.p0) + org(v.p1) * 0.85 + org(v.p2) * 0.72) * 0.36;
-        chR = (org(v.p0) * 0.75 + org(v.p1) * 0.85 + org(v.p2)) * 0.36;
+        chL = (org(v.p0) + org(v.p1) * 0.85 + org(v.p2) * 0.72 + org(v.p3) * 0.52) * 0.32;
+        chR = (org(v.p0) * 0.75 + org(v.p1) * 0.85 + org(v.p2) + org(v.p3) * 0.58) * 0.32;
       } else if (dp === "lush_pad") {
         v.p0b += dt0 * 1.007;
         if (v.p0b >= 1) v.p0b -= 1;
@@ -1256,22 +1286,23 @@ export class EngineHost {
         if (v.p1b >= 1) v.p1b -= 1;
         v.p2b += dt2 * 1.006;
         if (v.p2b >= 1) v.p2b -= 1;
-        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) + blepSaw(v.p2b, dt2)) * 0.3;
-        chR = (blepSaw(v.p0b, dt0) + blepSaw(v.p1b, dt1) + blepSaw(v.p2, dt2)) * 0.3;
+        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) + blepSaw(v.p2b, dt2) + blepSaw(v.p3, dt3) * 0.58) * 0.27;
+        chR = (blepSaw(v.p0b, dt0) + blepSaw(v.p1b, dt1) + blepSaw(v.p2, dt2) + blepSaw(v.p3, dt3) * 0.62) * 0.27;
       } else if (dp === "fm_glass") {
         const idx = (0.7 + v.drive * 2.8) * v.fEnv;
         const g0 = Math.sin(v.p0 * TWO_PI + idx * Math.sin(v.p0 * 3 * TWO_PI));
         const g1 = Math.sin(v.p1 * TWO_PI + idx * Math.sin(v.p1 * 3 * TWO_PI));
         const g2 = Math.sin(v.p2 * TWO_PI + idx * Math.sin(v.p2 * 3 * TWO_PI));
-        chL = (g0 * 0.9 + g1 * 0.75 + g2 * 0.55) * 0.36;
-        chR = (g0 * 0.55 + g1 * 0.75 + g2 * 0.9) * 0.36;
+        const g3 = Math.sin(v.p3 * TWO_PI + idx * Math.sin(v.p3 * 3 * TWO_PI));
+        chL = (g0 * 0.86 + g1 * 0.72 + g2 * 0.56 + g3 * 0.5) * 0.33;
+        chR = (g0 * 0.56 + g1 * 0.72 + g2 * 0.86 + g3 * 0.5) * 0.33;
       } else if (dp === "lofi_keys") {
         const ep = (p) =>
           Math.sin(p * TWO_PI) * 0.75 +
           Math.sin(p * 2 * TWO_PI) * 0.2 +
           Math.sin(p * 5 * TWO_PI) * v.fEnv * v.fEnv * 0.18;
-        chL = (ep(v.p0) + ep(v.p1) * 0.85 + ep(v.p2) * 0.7) * 0.38;
-        chR = (ep(v.p0) * 0.7 + ep(v.p1) * 0.85 + ep(v.p2)) * 0.38;
+        chL = (ep(v.p0) + ep(v.p1) * 0.86 + ep(v.p2) * 0.72 + ep(v.p3) * 0.62) * 0.33;
+        chR = (ep(v.p0) * 0.72 + ep(v.p1) * 0.86 + ep(v.p2) + ep(v.p3) * 0.62) * 0.33;
       } else if (dp === "rave_brass") {
         v.p0b += dt0 * 1.009;
         if (v.p0b >= 1) v.p0b -= 1;
@@ -1280,9 +1311,9 @@ export class EngineHost {
         chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) + blepSaw(v.p2, dt2) + blepSaw(v.p0b, dt0) * 0.6) * 0.28;
         chR = (blepSaw(v.p0b, dt0) + blepSaw(v.p1b, dt1) + blepSaw(v.p2, dt2) + blepSaw(v.p1, dt1) * 0.6) * 0.28;
       } else {
-        // dub_stab: band-limited Basic Channel saw + pulse minor triad
-        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) * 0.85 + blepPulse(v.p2, dt2, 0.38) * 0.75) * 0.33;
-        chR = (blepPulse(v.p0, dt0, 0.42) * 0.8 + blepSaw(v.p1, dt1) * 0.8 + blepSaw(v.p2, dt2) * 0.9) * 0.33;
+        // dub_stab: band-limited Basic Channel saw + pulse min7 dub chord
+        chL = (blepSaw(v.p0, dt0) + blepSaw(v.p1, dt1) * 0.84 + blepPulse(v.p2, dt2, 0.38) * 0.72 + blepSaw(v.p3, dt3) * 0.55) * 0.3;
+        chR = (blepPulse(v.p0, dt0, 0.42) * 0.78 + blepSaw(v.p1, dt1) * 0.8 + blepSaw(v.p2, dt2) * 0.86 + blepSaw(v.p3, dt3) * 0.55) * 0.3;
       }
 
       const fc = clamp(150 * Math.pow(28, v.cutoff) + v.fEnv * 2800, 130, sr * 0.42);
@@ -1305,7 +1336,7 @@ export class EngineHost {
 
       const blendL = dp === "dub_stab" ? v2L * 0.7 + v1L * 0.45 : v2L;
       const blendR = dp === "dub_stab" ? v2R * 0.7 + v1R * 0.45 : v2R;
-      const amp = v.atk * v.env * v.vel * 0.42;
+      const amp = v.atk * v.env * v.vel * 0.44 * (0.38 + 0.62 * scDuck);
       const dL = softClip(blendL * (1 + v.drive * 1.4)) * amp;
       const dR = softClip(blendR * (1 + v.drive * 1.4)) * amp;
       sumL += dL;
@@ -1388,7 +1419,6 @@ export class EngineHost {
     const flamDelayFrames = Math.round((0.012 + (+meta.flam || 0.4) * 0.022) * this.sampleRate);
 
     for (let vIdx = 0; vIdx < 10; vIdx++) {
-      if (!this.customSamples[vIdx]) continue;
       const v = voices[vIdx];
       if (!v || v.mute || (anySolo && !v.solo)) continue;
       const barStr =
@@ -1401,6 +1431,8 @@ export class EngineHost {
               : v.steps;
       const ch = barStr && barStr[stepInBar] ? barStr[stepInBar] : "-";
       if (ch === "-") continue;
+      if (vIdx === 0) this.euSidechainEnv = 1.0;
+      if (!this.customSamples[vIdx]) continue;
       const baseLvl = typeof v.level === "number" ? v.level : 0.85;
       const tune = typeof v.tune === "number" ? v.tune : 0.5;
       const decay = typeof v.decay === "number" ? v.decay : 0.85;
@@ -1846,6 +1878,7 @@ export class EngineHost {
             Array.isArray(p.chord) ? +p.chord[0] || 48 : 48,
             Array.isArray(p.chord) ? +p.chord[1] || 51 : 51,
             Array.isArray(p.chord) ? +p.chord[2] || 55 : 55,
+            Array.isArray(p.chord) ? +p.chord[3] || 58 : 58,
             clamp(+p.vel || 0.9, 0.1, 1.2),
             Math.round(sr * 0.22),
             p.synth || null,
@@ -1857,6 +1890,8 @@ export class EngineHost {
       case "mixer-routing":
         this.drumsRmxSend = msg.drumsRmxSend !== false;
         this.drumsLowCut = !!msg.drumsLowCut;
+        if (typeof msg.pump === "number" && Number.isFinite(msg.pump)) this.busPump = clamp(msg.pump, 0, 1);
+        if (typeof msg.glue === "number" && Number.isFinite(msg.glue)) this.busGlue = clamp(msg.glue, 0, 1);
         break;
       case "ext-gain":
         this.extGain = clamp(+msg.gain || 0, 0, 2);
@@ -2704,10 +2739,28 @@ export class EngineHost {
         }
       }
 
-      // Re-sum any Master Mixer channels bypassing RMX FX before Safety Limiter
+      // Re-sum any Master Mixer channels bypassing RMX FX before Club Bus Glue & Safety Limiter
       if (dryBypassL !== 0 || dryBypassR !== 0) {
         sigL += dryBypassL;
         sigR += dryBypassR;
+      }
+
+      // 7b. Master Club Bus Glue Compressor + Analog Tape Warmth
+      if (this.busGlue > 0.01) {
+        const gAmt = this.busGlue;
+        const det = Math.max(sigL < 0 ? -sigL : sigL, sigR < 0 ? -sigR : sigR);
+        const coeff = det > this.glueEnv ? 0.004 : 0.00028;
+        this.glueEnv += (det - this.glueEnv) * coeff;
+        const thresh = 0.42 - gAmt * 0.14;
+        let compGain = 1;
+        if (this.glueEnv > thresh) {
+          const over = this.glueEnv / thresh;
+          compGain = Math.pow(over, -0.52 * gAmt);
+        }
+        const makeup = 1 + gAmt * 0.24;
+        const satDrive = 1 + gAmt * 0.45;
+        sigL = softClip(sigL * compGain * makeup * satDrive) / (1 + gAmt * 0.14);
+        sigR = softClip(sigR * compGain * makeup * satDrive) / (1 + gAmt * 0.14);
       }
 
       // 8. Post-RMX Stereo Safety Limiter (-0.3 dBFS ceiling = 0.966)

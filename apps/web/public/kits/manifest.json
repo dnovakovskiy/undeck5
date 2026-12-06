@@ -1,0 +1,56 @@
+{
+  "license": "CC0 / Public Domain",
+  "kits": [
+    {
+      "id": "amsterdam-house",
+      "name": "Amsterdam House (CC0)",
+      "blurb": "Warm Linn & classic analog club house kit: punchy low kick, crisp clap, glossy hats & woody rim",
+      "files": {
+        "kick": "kits/amsterdam-house/kick.mp3",
+        "snare": "kits/amsterdam-house/snare.mp3",
+        "low_tom": "kits/amsterdam-house/low_tom.mp3",
+        "mid_tom": "kits/amsterdam-house/mid_tom.mp3",
+        "high_tom": "kits/amsterdam-house/high_tom.mp3",
+        "rim": "kits/amsterdam-house/rim.mp3",
+        "clap": "kits/amsterdam-house/clap.mp3",
+        "closed_hat": "kits/amsterdam-house/closed_hat.mp3",
+        "open_hat": "kits/amsterdam-house/open_hat.mp3",
+        "cowbell": "kits/amsterdam-house/cowbell.mp3"
+      }
+    },
+    {
+      "id": "berlin-warehouse",
+      "name": "Berlin Warehouse (CC0)",
+      "blurb": "Punchy German MFB-512 analog techno kit with hard club kick, crisp metallic hats & deep perc",
+      "files": {
+        "kick": "kits/berlin-warehouse/kick.mp3",
+        "snare": "kits/berlin-warehouse/snare.mp3",
+        "low_tom": "kits/berlin-warehouse/low_tom.mp3",
+        "mid_tom": "kits/berlin-warehouse/mid_tom.mp3",
+        "high_tom": "kits/berlin-warehouse/high_tom.mp3",
+        "rim": "kits/berlin-warehouse/rim.mp3",
+        "clap": "kits/berlin-warehouse/clap.mp3",
+        "closed_hat": "kits/berlin-warehouse/closed_hat.mp3",
+        "open_hat": "kits/berlin-warehouse/open_hat.mp3",
+        "cowbell": "kits/berlin-warehouse/cowbell.mp3"
+      }
+    },
+    {
+      "id": "uk-break",
+      "name": "UK Break & Sub (CC0)",
+      "blurb": "Gritty analog-digital breakbeat & garage kit with deep sub kick, snappy snare & dusty tops",
+      "files": {
+        "kick": "kits/uk-break/kick.mp3",
+        "snare": "kits/uk-break/snare.mp3",
+        "low_tom": "kits/uk-break/low_tom.mp3",
+        "mid_tom": "kits/uk-break/mid_tom.mp3",
+        "high_tom": "kits/uk-break/high_tom.mp3",
+        "rim": "kits/uk-break/rim.mp3",
+        "clap": "kits/uk-break/clap.mp3",
+        "closed_hat": "kits/uk-break/closed_hat.mp3",
+        "open_hat": "kits/uk-break/open_hat.mp3",
+        "cowbell": "kits/uk-break/cowbell.mp3"
+      }
+    }
+  ]
+}

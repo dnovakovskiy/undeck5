@@ -132,6 +132,11 @@ export class RmxPanel {
     this.pushState();
   }
 
+  patchState(patch: Partial<RmxState>): void {
+    Object.assign(this.state, patch);
+    this.pushState();
+  }
+
   private flashEl(selector: string): void {
     const el = this.root.querySelector<HTMLElement>(selector);
     if (!el) return;

@@ -125,7 +125,7 @@ export class AudioEngine {
   private voiceSamples: Array<{ pcm: Float32Array; name: string } | null> = new Array(10).fill(null);
   private sampleMeta: Record<string, unknown> | null = null;
   private euclidState: Record<string, unknown> | null = null;
-  private mixerRouting = { drumsRmxSend: true, drumsLowCut: false };
+  private mixerRouting = { drumsRmxSend: true, drumsLowCut: false, pump: 0.48, glue: 0.45 };
   private decodeCtx: AudioContext | null = null;
 
   state: AudioState = "idle";
@@ -365,6 +365,8 @@ export class AudioEngine {
       type: "mixer-routing",
       drumsRmxSend: this.mixerRouting.drumsRmxSend,
       drumsLowCut: this.mixerRouting.drumsLowCut,
+      pump: this.mixerRouting.pump,
+      glue: this.mixerRouting.glue,
     });
     if (this.euclidState) this.send({ type: "euclid-state", state: this.euclidState });
     if (this.sampleMeta) this.send({ type: "sample-meta", meta: this.sampleMeta });
@@ -721,9 +723,9 @@ export class AudioEngine {
     this.send({ type: "euclid-audition", payload });
   }
 
-  setMixerRouting(drumsRmxSend: boolean, drumsLowCut: boolean): void {
-    this.mixerRouting = { drumsRmxSend, drumsLowCut };
-    this.send({ type: "mixer-routing", drumsRmxSend, drumsLowCut });
+  setMixerRouting(drumsRmxSend: boolean, drumsLowCut: boolean, pump = this.mixerRouting.pump, glue = this.mixerRouting.glue): void {
+    this.mixerRouting = { drumsRmxSend, drumsLowCut, pump, glue };
+    this.send({ type: "mixer-routing", drumsRmxSend, drumsLowCut, pump, glue });
   }
 
   /**

@@ -182,7 +182,7 @@ test("Euclid hotkeys stay isolated (zero TR bleed), Undo restores Euclid + Mixer
   await page.locator("body").click({ position: { x: 5, y: 5 } });
   // W steps Acid Bass sound forward; A/S nudges pulses; 6 picks Hypnotic Arp.
   await page.keyboard.press("KeyW");
-  await expect(page.locator("#eu-patch-select")).toHaveValue("sub_rumble");
+  await expect(page.locator("#eu-patch-select")).toHaveValue("deep_house");
   await page.keyboard.press("KeyS");
   await page.keyboard.press("Digit6");
   await expect(page.locator("#eu-patch-select")).toHaveValue("fm_bell");
@@ -257,5 +257,76 @@ test("Euclid hotkeys stay isolated (zero TR bleed), Undo restores Euclid + Mixer
   await expect(page.locator('.eu-row[data-eu-track="arp"] .eu-row-patch')).toHaveValue("supersaw");
   await expect(page.locator("#master-mixer-label")).toHaveText("Mix · 2 live");
 
+  expect(errors).toEqual([]);
+});
+
+test("Amsterdam House preset, CC0 drum kits, Sidechain Pump, Club Glue, Key-lock Kick, and Live DJ postMessage API", async ({
+  page,
+}) => {
+  const errors = guard(page);
+  await page.goto("/");
+  await page.locator("#mode-euclid").click();
+  await expect(app(page)).toHaveAttribute("data-surface", "euclid");
+
+  // Select Amsterdam Evening House preset -> 124 BPM, D Dorian, Amsterdam Deep Bass, paired Amsterdam CC0 kit.
+  await page.locator("#eu-preset").selectOption("amsterdam-house");
+  await expect(page.locator("#bpm")).toHaveValue("124");
+  await expect(page.locator("#eu-key")).toHaveValue("2");
+  await expect(page.locator("#eu-scale")).toHaveValue("dorian");
+  await expect(page.locator('.eu-row[data-eu-track="bass"] .eu-row-patch')).toHaveValue("deep_house");
+
+  // Click Kick track and verify Key-lock Kick toggle shows active D fundamental and toggles cleanly.
+  await page.locator('.eu-row[data-eu-track="kick"] .eu-track-btn').click();
+  const keyLockBtn = page.locator("#eu-keylock-kick");
+  await expect(keyLockBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(keyLockBtn).toContainText("Key-lock D");
+  await keyLockBtn.click();
+  await expect(keyLockBtn).toHaveAttribute("aria-pressed", "false");
+  await keyLockBtn.click();
+  await expect(keyLockBtn).toHaveAttribute("aria-pressed", "true");
+
+  // Open Master Mixer and verify CC0 kit pack loads (10/10 ready), plus Pump & Glue sliders work.
+  await page.locator("#master-mixer-btn").click();
+  await expect(page.locator("#mm-kit-pack")).toHaveValue("amsterdam-house");
+  await expect(page.locator("#mm-kit-status")).toContainText(/10\/10 CC0 ready/i, { timeout: 10_000 });
+
+  await page.locator("#mm-pump").fill("0.72");
+  await page.locator("#mm-pump").dispatchEvent("input");
+  await expect(page.locator("#mm-pump-out")).toHaveText("72%");
+
+  await page.locator("#mm-glue").fill("0.64");
+  await page.locator("#mm-glue").dispatchEvent("input");
+  await expect(page.locator("#mm-glue-out")).toHaveText("64%");
+
+  // Play Amsterdam House with CC0 kit + sidechain pump + glue and verify strong live audio output.
+  await play(page);
+  await expect.poll(() => peakDb(page), { timeout: 10_000 }).toBeGreaterThan(-35);
+
+  // Switch to Pure Synth (Rust DSP) live and confirm status + audio stay healthy.
+  await page.locator("#mm-kit-pack").selectOption("synth");
+  await expect(page.locator("#mm-kit-status")).toContainText(/Pure Rust DSP/i);
+  await expect.poll(() => peakDb(page), { timeout: 10_000 }).toBeGreaterThan(-35);
+
+  // Exercise incremental Gemini 4 Live postMessage commands without stopping playback.
+  await page.evaluate(() => {
+    window.postMessage({ type: "undeck5:tweak-track", track: { id: "bass", patch: "fm_bass", cutoff: 0.72 } }, "*");
+    window.postMessage({ type: "undeck5:set-master", master: { bpm: 126, pump: 0.62, glue: 0.55, kitPack: "uk-break" } }, "*");
+    window.postMessage({ type: "undeck5:evolve", action: "drop_kick" }, "*");
+  });
+  await expect(page.locator("#bpm")).toHaveValue("126");
+  await expect(page.locator('.eu-row[data-eu-track="bass"] .eu-row-patch')).toHaveValue("fm_bass");
+  await expect(page.locator("#mm-kit-pack")).toHaveValue("uk-break");
+  await expect(page.locator("#mm-pump-out")).toHaveText("62%");
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).toHaveClass(/muted/);
+
+  // Full drop brings kick back and Swap bass cycles bass engine cleanly.
+  await page.evaluate(() => {
+    window.postMessage({ type: "undeck5:evolve", action: "full_drop" }, "*");
+    window.postMessage({ type: "undeck5:evolve", action: "swap_bass" }, "*");
+  });
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).not.toHaveClass(/muted/);
+  await expect(page.locator('.eu-row[data-eu-track="bass"] .eu-row-patch')).toHaveValue("reese");
+
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
   expect(errors).toEqual([]);
 });

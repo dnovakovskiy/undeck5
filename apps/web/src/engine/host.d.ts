@@ -73,7 +73,7 @@ export type HostMessage =
   | { type: "sample-meta"; meta: Record<string, unknown> }
   | { type: "euclid-state"; state: Record<string, unknown> }
   | { type: "euclid-audition"; payload: Record<string, unknown> }
-  | { type: "mixer-routing"; drumsRmxSend: boolean; drumsLowCut: boolean }
+  | { type: "mixer-routing"; drumsRmxSend: boolean; drumsLowCut: boolean; pump?: number; glue?: number }
   | { type: "ext-gain"; gain: number }
   | { type: "sync-click" }
   | { type: "dispose" };

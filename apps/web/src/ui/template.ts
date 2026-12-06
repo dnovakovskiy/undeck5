@@ -245,6 +245,26 @@ export function template(o: TemplateOptions): string {
         })
         .join("")}
     </div>
+    <div class="mm-bus-bar" role="group" aria-label="Master club bus and drum kit">
+      <label class="mm-bus-kit"${o.single ? " hidden" : ""} for="mm-kit-pack">
+        <span>Drum kit</span>
+        <select id="mm-kit-pack" aria-label="Club drum kit samples">
+          <option value="berlin-warehouse">Berlin Warehouse (CC0)</option>
+          <option value="amsterdam-house">Amsterdam House (CC0)</option>
+          <option value="uk-break">UK Break &amp; Sub (CC0)</option>
+          <option value="synth">Pure Synth (Rust DSP)</option>
+        </select>
+      </label>
+      <label class="knob mm-bus-knob" for="mm-pump">
+        <span class="knob-label">Sidechain pump <output id="mm-pump-out" for="mm-pump">48%</output></span>
+        <input id="mm-pump" type="range" min="0" max="1" step="0.01" value="0.48" title="Kick ducks Euclid Bass and Dub Chords (club pump)" />
+      </label>
+      <label class="knob mm-bus-knob" for="mm-glue">
+        <span class="knob-label">Club glue <output id="mm-glue-out" for="mm-glue">45%</output></span>
+        <input id="mm-glue" type="range" min="0" max="1" step="0.01" value="0.45" title="Master bus glue compression and subtle analog tape warmth" />
+      </label>
+      <span id="mm-kit-status" class="mm-kit-status" aria-live="polite"></span>
+    </div>
   </section>
 
   <section class="panel transport devbar" aria-label="Pattern tools">

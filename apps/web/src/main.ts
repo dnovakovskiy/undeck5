@@ -54,14 +54,21 @@ import { SampleBankController } from "./ui/sample-bank";
 import { EuclidPanelController } from "./ui/euclid-panel";
 import {
   applyEuclidPatch,
+  CC0_KITS,
   defaultEuclidState,
+  defaultMasterBusFeel,
   defaultMasterMixer,
   EUCLID_PRESETS,
   EUCLID_SHUFFLES,
+  euclidPatchesForKind,
+  mutateEuclidMelody,
   SCALES,
+  type Cc0KitId,
   type EuclidDirection,
   type EuclidShuffleId,
   type EuclidState,
+  type EuclidTrack,
+  type MasterBusFeel,
   type MasterDeckChannel,
   type MasterMixerState,
   type ScaleId,
@@ -101,6 +108,7 @@ interface SavedSession {
   powerRmx: boolean;
   euclidState?: EuclidState;
   masterMixer?: MasterMixerState;
+  masterBusFeel?: MasterBusFeel;
   manualDeckMix: boolean;
 }
 
@@ -123,6 +131,7 @@ interface HistoryEntry {
   manualDeckMix?: boolean;
   euclidJson?: string;
   masterMixer?: MasterMixerState;
+  masterBusFeel?: MasterBusFeel;
 }
 
 function findMatchingPresetId(s: PatternSpec): string {
@@ -255,6 +264,8 @@ let powerEuclid = false;
 let powerDjs = startup.pDjs;
 let powerRmx = startup.pRmx;
 let masterMixer: MasterMixerState = defaultMasterMixer();
+let masterBusFeel: MasterBusFeel = defaultMasterBusFeel();
+if (SINGLE) masterBusFeel.kitPack = "synth";
 let savedEuclidInit: EuclidState | null = null;
 try {
   const rawSaved = loadString("saved-session");
@@ -263,6 +274,17 @@ try {
     if (typeof p.powerEuclid === "boolean") powerEuclid = p.powerEuclid;
     if (p.euclidState && Array.isArray(p.euclidState.tracks)) savedEuclidInit = p.euclidState;
     if (p.masterMixer && p.masterMixer.tr && p.masterMixer.euclid) masterMixer = p.masterMixer;
+    if (p.masterBusFeel && typeof p.masterBusFeel.pump === "number") {
+      masterBusFeel = {
+        kitPack: SINGLE
+          ? "synth"
+          : CC0_KITS.some((k) => k.id === p.masterBusFeel!.kitPack)
+            ? p.masterBusFeel.kitPack
+            : defaultMasterBusFeel().kitPack,
+        pump: Math.max(0, Math.min(1, p.masterBusFeel.pump)),
+        glue: Math.max(0, Math.min(1, typeof p.masterBusFeel.glue === "number" ? p.masterBusFeel.glue : 0.45)),
+      };
+    }
   }
 } catch { /* ignore */ }
 let manualDeckMix = startup.manualMix;
@@ -864,12 +886,101 @@ const traktor = new TraktorPanel($("traktor-panel"), {
 
 const howTo = new HowToExplainer(app);
 
+const cc0LoadedMask: boolean[] = new Array(VOICES.length).fill(false);
+const cc0KitCache = new Map<string, Array<Float32Array | null>>();
+let cc0LoadToken = 0;
+let cc0Loading = false;
+
+async function fetchCc0KitBuffers(kitId: Cc0KitId): Promise<Array<Float32Array | null>> {
+  if (__P5_SINGLE__ || kitId === "synth") return new Array(VOICES.length).fill(null);
+  const cached = cc0KitCache.get(kitId);
+  if (cached) return cached;
+  const out: Array<Float32Array | null> = new Array(VOICES.length).fill(null);
+  await Promise.all(
+    VOICES.map(async (v, idx) => {
+      try {
+        const res = await fetch(`kits/${kitId}/${v.id}.mp3`);
+        if (!res.ok) return;
+        const buf = await res.arrayBuffer();
+        out[idx] = await audio.decodeSampleBytes(buf);
+      } catch {
+        /* fallback cleanly to Rust DSP for this voice */
+      }
+    }),
+  );
+  if (out.some(Boolean)) cc0KitCache.set(kitId, out);
+  return out;
+}
+
+async function applyCc0Kit(kitId: Cc0KitId, silent = false): Promise<void> {
+  const effective: Cc0KitId = __P5_SINGLE__ ? "synth" : kitId;
+  masterBusFeel.kitPack = effective;
+  const token = ++cc0LoadToken;
+  if (effective === "synth") {
+    cc0Loading = false;
+    for (let i = 0; i < VOICES.length; i++) {
+      if (!sampleBank.getLoaded(VOICES[i]!.id)) {
+        audio.clearVoiceSample(i);
+        cc0LoadedMask[i] = false;
+      }
+    }
+    renderVoicePanel();
+    pushEnginePattern();
+    renderMasterMixer();
+    if (!silent) say("Switched drum bus to Pure Synth (Rust DSP).");
+    return;
+  }
+  cc0Loading = true;
+  renderMasterMixer();
+  const bufs = await fetchCc0KitBuffers(effective);
+  if (token !== cc0LoadToken) return;
+  cc0Loading = false;
+  const meta = CC0_KITS.find((k) => k.id === effective);
+  let loaded = 0;
+  for (let i = 0; i < VOICES.length; i++) {
+    const v = VOICES[i]!;
+    if (sampleBank.getLoaded(v.id)) {
+      cc0LoadedMask[i] = false;
+      continue;
+    }
+    const pcm = bufs[i];
+    if (pcm) {
+      audio.setVoiceSample(i, pcm, `${meta?.name ?? effective} ${v.short}`);
+      cc0LoadedMask[i] = true;
+      loaded++;
+    } else {
+      audio.clearVoiceSample(i);
+      cc0LoadedMask[i] = false;
+    }
+  }
+  renderVoicePanel();
+  pushEnginePattern();
+  renderMasterMixer();
+  if (!silent && loaded > 0 && meta) {
+    say(`Loaded ${meta.name} (${loaded}/10 CC0 club drum samples).`);
+  }
+}
+
 const sampleBank = new SampleBankController(app, {
   audio,
   onChange() {
+    for (let i = 0; i < VOICES.length; i++) {
+      const v = VOICES[i]!;
+      if (sampleBank.getLoaded(v.id)) {
+        cc0LoadedMask[i] = false;
+      } else if (!__P5_SINGLE__ && masterBusFeel.kitPack !== "synth") {
+        const cached = cc0KitCache.get(masterBusFeel.kitPack)?.[i];
+        if (cached && !cc0LoadedMask[i]) {
+          const meta = CC0_KITS.find((k) => k.id === masterBusFeel.kitPack);
+          audio.setVoiceSample(i, cached, `${meta?.name ?? masterBusFeel.kitPack} ${v.short}`);
+          cc0LoadedMask[i] = true;
+        }
+      }
+    }
     renderVoicePanel();
     pushEnginePattern();
     renderSampleButtons();
+    renderMasterMixer();
   },
   onSay: (msg) => say(msg),
 });
@@ -899,8 +1010,28 @@ const euclid = new EuclidPanelController($("euclid-panel"), savedEuclidInit ?? d
     }
     pushEuclidToEngine();
   },
-  onPresetBpm: (bpm) => {
+  onPresetBpm: (bpm, presetId) => {
     if (!clock.following) setBpm(bpm, "euclid-preset");
+    if (presetId === "amsterdam-house") {
+      masterBusFeel.pump = 0.56;
+      masterBusFeel.glue = 0.48;
+      if (!SINGLE && masterBusFeel.kitPack !== "synth") void applyCc0Kit("amsterdam-house", true);
+    } else if (presetId === "polymetric-break") {
+      masterBusFeel.pump = 0.34;
+      masterBusFeel.glue = 0.42;
+      if (!SINGLE && masterBusFeel.kitPack !== "synth") void applyCc0Kit("uk-break", true);
+    } else if (
+      presetId === "berlin-hypnotic" ||
+      presetId === "acid-warehouse" ||
+      presetId === "basic-dub" ||
+      presetId === "melodic-afterhours"
+    ) {
+      masterBusFeel.pump = 0.5;
+      masterBusFeel.glue = 0.48;
+      if (!SINGLE && masterBusFeel.kitPack !== "synth") void applyCc0Kit("berlin-warehouse", true);
+    }
+    pushMasterMixerRouting();
+    renderMasterMixer();
   },
   onAudition: (payload) => {
     void audio.auditionEuclid(payload).catch(() => {});
@@ -942,7 +1073,7 @@ function pushMasterMixerRouting(): void {
   const activeDrums = (["tr", "traktor", "djs"] as const).filter((id) => isDeckAudibleInMix(id));
   const drumsRmxSend = activeDrums.length === 0 || activeDrums.some((id) => masterMixer[id].rmxSend);
   const drumsLowCut = activeDrums.length > 0 && activeDrums.every((id) => masterMixer[id].lowCut);
-  audio.setMixerRouting(drumsRmxSend, drumsLowCut);
+  audio.setMixerRouting(drumsRmxSend, drumsLowCut, masterBusFeel.pump, masterBusFeel.glue);
   pushEuclidToEngine();
 }
 
@@ -954,6 +1085,27 @@ function renderMasterMixer(): void {
   const drawer = $("master-mixer-drawer");
   drawer.dataset.rmxOff = String(!powerRmx);
   $("mm-rmx-note").hidden = powerRmx;
+  const kitSel = document.querySelector<HTMLSelectElement>("#mm-kit-pack");
+  if (kitSel && kitSel.value !== masterBusFeel.kitPack) kitSel.value = masterBusFeel.kitPack;
+  const pumpInp = document.querySelector<HTMLInputElement>("#mm-pump");
+  if (pumpInp && document.activeElement !== pumpInp) pumpInp.value = String(masterBusFeel.pump);
+  const pumpOut = document.querySelector<HTMLElement>("#mm-pump-out");
+  if (pumpOut) pumpOut.textContent = `${Math.round(masterBusFeel.pump * 100)}%`;
+  const glueInp = document.querySelector<HTMLInputElement>("#mm-glue");
+  if (glueInp && document.activeElement !== glueInp) glueInp.value = String(masterBusFeel.glue);
+  const glueOut = document.querySelector<HTMLElement>("#mm-glue-out");
+  if (glueOut) glueOut.textContent = `${Math.round(masterBusFeel.glue * 100)}%`;
+  const kitStatus = document.querySelector<HTMLElement>("#mm-kit-status");
+  if (kitStatus) {
+    const userCnt = sampleBank.loadedCount;
+    const cc0Cnt = cc0LoadedMask.filter(Boolean).length;
+    if (cc0Loading) kitStatus.textContent = "Loading CC0 kit…";
+    else if (userCnt > 0 && cc0Cnt > 0) kitStatus.textContent = `${userCnt} NI WAV + ${cc0Cnt} CC0`;
+    else if (userCnt > 0) kitStatus.textContent = `${userCnt}/10 NI WAV`;
+    else if (masterBusFeel.kitPack === "synth" || SINGLE) kitStatus.textContent = "Pure Rust DSP";
+    else if (cc0Cnt > 0) kitStatus.textContent = `${cc0Cnt}/10 CC0 ready`;
+    else kitStatus.textContent = "Rust DSP fallback";
+  }
   for (const id of MIX_DECKS) {
     const ch: MasterDeckChannel = masterMixer[id];
     const powered = id === "tr" ? powerTr : id === "traktor" ? powerTraktor : id === "euclid" ? powerEuclid : powerDjs;
@@ -1043,9 +1195,29 @@ for (const id of MIX_DECKS) {
     mixerEdit("", () => (masterMixer[id].mute = !masterMixer[id].mute));
   });
 }
+$("mm-kit-pack").addEventListener("change", (e) => {
+  const next = (e.currentTarget as HTMLSelectElement).value as Cc0KitId;
+  checkpoint("mm-kit-pack");
+  void applyCc0Kit(next);
+  markSessionDirty();
+});
+$("mm-pump").addEventListener("input", (e) => {
+  const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+  mixerEdit("mm-pump", () => (masterBusFeel.pump = Math.max(0, Math.min(1, v))));
+});
+$("mm-glue").addEventListener("input", (e) => {
+  const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+  mixerEdit("mm-glue", () => (masterBusFeel.glue = Math.max(0, Math.min(1, v))));
+});
 $("mm-reset").addEventListener("click", () => {
-  mixerEdit("", () => (masterMixer = defaultMasterMixer()));
-  say("Reset Master mixer levels, low cuts and RMX FX sends.");
+  const defBus = defaultMasterBusFeel();
+  if (SINGLE) defBus.kitPack = "synth";
+  mixerEdit("", () => {
+    masterMixer = defaultMasterMixer();
+    masterBusFeel = defBus;
+  });
+  void applyCc0Kit(masterBusFeel.kitPack, true);
+  say("Reset Master mixer levels, low cuts, pump, glue and RMX FX sends.");
 });
 
 function setDrawer(id: DrawerId, open: boolean): void {
@@ -1619,17 +1791,29 @@ function renderVoicePanel(): void {
   const info = voiceInfo(selected);
   const target = focusedSpec();
   const loadedWav = sampleBank.getLoaded(selected);
+  const selIdx = VOICES.findIndex((v) => v.id === selected);
+  const hasCc0 = !loadedWav && selIdx >= 0 && Boolean(cc0LoadedMask[selIdx]);
+  const cc0Name = CC0_KITS.find((k) => k.id === masterBusFeel.kitPack)?.name ?? "CC0 Kit";
   const drumName = DRUM_LABELS[selected] ?? info.name;
   $("voice-title").innerHTML = loadedWav
     ? `${drumName} <small class="vb-code">${info.short}</small> <span class="src-badge wav">WAV: ${loadedWav.name}</span>`
-    : `${drumName} <small class="vb-code">${info.short}</small> <span class="src-badge synth">Synth</span>`;
-  for (const v of VOICES) {
+    : hasCc0
+      ? `${drumName} <small class="vb-code">${info.short}</small> <span class="src-badge cc0">CC0: ${cc0Name}</span>`
+      : `${drumName} <small class="vb-code">${info.short}</small> <span class="src-badge synth">Synth</span>`;
+  for (let i = 0; i < VOICES.length; i++) {
+    const v = VOICES[i]!;
     const rowEl = document.querySelector<HTMLElement>(`.row[data-voice="${v.id}"]`);
     if (rowEl) {
       const wav = sampleBank.getLoaded(v.id);
       rowEl.dataset.hasWav = String(Boolean(wav));
       const lbl = rowEl.querySelector<HTMLElement>(".voice-btn");
-      if (lbl) lbl.title = wav ? `WAV Sample: ${wav.name} (${wav.source})` : `${v.name} (Synthesized DSP)`;
+      if (lbl) {
+        lbl.title = wav
+          ? `WAV Sample: ${wav.name} (${wav.source})`
+          : cc0LoadedMask[i]
+            ? `${v.name} (${cc0Name} CC0 Sample)`
+            : `${v.name} (Synthesized DSP)`;
+      }
     }
   }
   const v = target.voices[selected];
@@ -2059,11 +2243,12 @@ function pushEnginePattern(): void {
     flam: engineSpec.flam,
     voices: VOICES.map((v) => engineSpec.voices[v.id]),
   });
-  const anyWav = sampleBank.hasAnyLoaded();
-  const synthSpec = anyWav ? cloneSpec(engineSpec) : engineSpec;
-  if (anyWav) {
-    for (const v of VOICES) {
-      if (sampleBank.getLoaded(v.id)) {
+  const anySample = sampleBank.hasAnyLoaded() || cc0LoadedMask.some(Boolean);
+  const synthSpec = anySample ? cloneSpec(engineSpec) : engineSpec;
+  if (anySample) {
+    for (let i = 0; i < VOICES.length; i++) {
+      const v = VOICES[i]!;
+      if (sampleBank.getLoaded(v.id) || cc0LoadedMask[i]) {
         synthSpec.voices[v.id].level = 0;
       }
     }
@@ -2169,6 +2354,7 @@ function snapshotState(euclidPrevJson?: string): string {
     manualDeckMix,
     euclidJson: euclidPrevJson ?? JSON.stringify(euclid.getState()),
     masterMixer: JSON.parse(JSON.stringify(masterMixer)) as MasterMixerState,
+    masterBusFeel: { ...masterBusFeel },
   };
   return JSON.stringify(entry);
 }
@@ -2207,6 +2393,12 @@ function restoreSnapshot(raw: string): void {
       }
     }
     if (parsed.masterMixer && parsed.masterMixer.tr && parsed.masterMixer.euclid) masterMixer = parsed.masterMixer;
+    if (parsed.masterBusFeel && typeof parsed.masterBusFeel.pump === "number") {
+      const prevKit = masterBusFeel.kitPack;
+      masterBusFeel = { ...parsed.masterBusFeel };
+      if (SINGLE) masterBusFeel.kitPack = "synth";
+      if (masterBusFeel.kitPack !== prevKit) void applyCc0Kit(masterBusFeel.kitPack, true);
+    }
     editBank = initialEditBar(spec);
   } else {
     spec = sanitize(parsed);
@@ -2254,6 +2446,9 @@ async function togglePlay(fromExternal = false): Promise<void> {
   } else {
     try {
       await audio.play();
+      if (!SINGLE && masterBusFeel.kitPack !== "synth" && !cc0LoadedMask.some(Boolean) && !cc0Loading) {
+        void applyCc0Kit(masterBusFeel.kitPack, true);
+      }
     } catch {
       /* the status line shows the failure */
     }
@@ -2564,6 +2759,7 @@ function saveSession(): void {
     powerRmx,
     euclidState: euclid.getState(),
     masterMixer,
+    masterBusFeel,
     manualDeckMix,
   };
   saveString("saved-session", JSON.stringify(payload));
@@ -2608,6 +2804,9 @@ function resetAllMachines(): void {
 
   euclid.setState(defaultEuclidState(), false);
   masterMixer = defaultMasterMixer();
+  masterBusFeel = defaultMasterBusFeel();
+  if (SINGLE) masterBusFeel.kitPack = "synth";
+  void applyCc0Kit(masterBusFeel.kitPack, true);
 
   manualDeckMix = false;
   if (isDjsFocused()) {
@@ -4080,6 +4279,7 @@ interface ExternalGrooveRecipe {
     scale?: ScaleId;
     transpose?: number;
     shuffleId?: EuclidShuffleId;
+    keyLockKick?: boolean;
     tracks?: ExternalTrackRecipe[];
   };
   tr?: {
@@ -4093,15 +4293,105 @@ interface ExternalGrooveRecipe {
     djs?: ExternalMixerDeck;
     rmxOn?: boolean;
     openDrawer?: boolean;
+    kitPack?: Cc0KitId;
+    pump?: number;
+    glue?: number;
   };
   autoplay?: boolean;
+}
+
+interface ExternalMasterTweak {
+  bpm?: number;
+  pump?: number;
+  glue?: number;
+  kitPack?: Cc0KitId;
+  key?: number;
+  scale?: ScaleId;
+  transpose?: number;
+  shuffleId?: EuclidShuffleId;
+  keyLockKick?: boolean;
+  rmxKillLow?: boolean;
+  rmxKillMid?: boolean;
+  rmxKillHigh?: boolean;
+  rmxSceneAmt?: number;
+}
+
+type ExternalEvolveAction = "mutate" | "more_energy" | "darker" | "swap_bass" | "drop_kick" | "full_drop";
+
+function clampExt(v: unknown, lo: number, hi: number): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined;
+}
+
+function applyTrackRecipeToTarget(target: EuclidTrack, patchTrack: ExternalTrackRecipe): void {
+  if (typeof patchTrack.patch === "string" && patchTrack.patch) {
+    applyEuclidPatch(target, patchTrack.patch);
+  }
+  const st = clampExt(patchTrack.steps, 1, 16);
+  if (st !== undefined) target.steps = Math.round(st);
+  const pu = clampExt(patchTrack.pulses, 0, target.steps);
+  if (pu !== undefined) {
+    target.pulses = Math.round(pu);
+    target.overrides.fill(0);
+  }
+  const ro = clampExt(patchTrack.rotate, 0, Math.max(0, target.steps - 1));
+  if (ro !== undefined) target.rotate = Math.round(ro);
+  if (
+    patchTrack.direction === "fwd" ||
+    patchTrack.direction === "rev" ||
+    patchTrack.direction === "pingpong" ||
+    patchTrack.direction === "rand"
+  ) {
+    target.direction = patchTrack.direction;
+  }
+  const oct = clampExt(patchTrack.baseOctave, 1, 5);
+  if (oct !== undefined) target.baseOctave = Math.round(oct);
+  if (Array.isArray(patchTrack.notes) && patchTrack.notes.length > 0) {
+    for (let i = 0; i < 16; i++) {
+      const v = patchTrack.notes[i % patchTrack.notes.length];
+      if (typeof v === "number" && Number.isFinite(v)) target.notes[i] = Math.max(0, Math.min(14, Math.round(v)));
+    }
+  }
+  if (Array.isArray(patchTrack.vel) && patchTrack.vel.length > 0) {
+    for (let i = 0; i < 16; i++) {
+      const v = patchTrack.vel[i % patchTrack.vel.length];
+      if (typeof v === "number" && Number.isFinite(v)) target.vel[i] = Math.max(0.15, Math.min(1, v));
+    }
+  }
+  if (Array.isArray(patchTrack.chance) && patchTrack.chance.length > 0) {
+    for (let i = 0; i < 16; i++) {
+      const v = patchTrack.chance[i % patchTrack.chance.length];
+      if (typeof v === "number" && Number.isFinite(v)) target.chance[i] = Math.max(0, Math.min(1, v));
+    }
+  }
+  if (Array.isArray(patchTrack.ratchet) && patchTrack.ratchet.length > 0) {
+    for (let i = 0; i < 16; i++) {
+      const v = patchTrack.ratchet[i % patchTrack.ratchet.length];
+      if (typeof v === "number" && Number.isFinite(v)) target.ratchet[i] = Math.max(1, Math.min(4, Math.round(v)));
+    }
+  }
+  const cut = clampExt(patchTrack.cutoff, 0.05, 1);
+  if (cut !== undefined) target.synth.cutoff = cut;
+  const res = clampExt(patchTrack.reso, 0, 0.92);
+  if (res !== undefined) target.synth.reso = res;
+  const dec = clampExt(patchTrack.decay, 0.1, 1);
+  if (dec !== undefined) target.synth.decay = dec;
+  const drv = clampExt(patchTrack.drive, 0, 1);
+  if (drv !== undefined) target.synth.drive = drv;
+  const spc = clampExt(patchTrack.space, 0, 1);
+  if (spc !== undefined) target.synth.space = spc;
+  const ech = clampExt(patchTrack.echo, 0, 1);
+  if (ech !== undefined) target.synth.echo = ech;
+  const tun = clampExt(patchTrack.tune, -12, 12);
+  if (tun !== undefined) target.synth.tune = Math.round(tun);
+  if (typeof patchTrack.slide === "boolean") target.synth.slide = patchTrack.slide;
+  const lvl = clampExt(patchTrack.level, 0, 1.2);
+  if (lvl !== undefined) target.level = lvl;
+  if (typeof patchTrack.mute === "boolean") target.mute = patchTrack.mute;
 }
 
 function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
   if (!recipe || typeof recipe !== "object") return;
   checkpoint("ai-recipe");
-  const clampNum = (v: unknown, lo: number, hi: number): number | undefined =>
-    typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined;
 
   // 1. Optional TR Drums preset & kit
   if (recipe.tr) {
@@ -4131,91 +4421,30 @@ function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
       ? basePreset.create()
       : (JSON.parse(JSON.stringify(euclid.getState())) as EuclidState);
 
-    const kVal = clampNum(recipe.euclid.key, 0, 11);
+    const kVal = clampExt(recipe.euclid.key, 0, 11);
     if (kVal !== undefined) nextEu.key = Math.round(kVal);
     if (recipe.euclid.scale && SCALES.some((s) => s.id === recipe.euclid!.scale)) {
       nextEu.scale = recipe.euclid.scale;
     }
-    const trVal = clampNum(recipe.euclid.transpose, -12, 12);
+    const trVal = clampExt(recipe.euclid.transpose, -12, 12);
     if (trVal !== undefined) nextEu.transpose = Math.round(trVal);
     if (recipe.euclid.shuffleId && EUCLID_SHUFFLES.some((s) => s.id === recipe.euclid!.shuffleId)) {
       nextEu.shuffleId = recipe.euclid.shuffleId;
+    }
+    if (typeof recipe.euclid.keyLockKick === "boolean") {
+      nextEu.keyLockKick = recipe.euclid.keyLockKick;
     }
 
     if (Array.isArray(recipe.euclid.tracks)) {
       for (const patchTrack of recipe.euclid.tracks) {
         const target = nextEu.tracks.find((t) => t.id === patchTrack.id);
-        if (!target) continue;
-        if (typeof patchTrack.patch === "string" && patchTrack.patch) {
-          applyEuclidPatch(target, patchTrack.patch);
-        }
-        const st = clampNum(patchTrack.steps, 1, 16);
-        if (st !== undefined) target.steps = Math.round(st);
-        const pu = clampNum(patchTrack.pulses, 0, target.steps);
-        if (pu !== undefined) {
-          target.pulses = Math.round(pu);
-          target.overrides.fill(0);
-        }
-        const ro = clampNum(patchTrack.rotate, 0, Math.max(0, target.steps - 1));
-        if (ro !== undefined) target.rotate = Math.round(ro);
-        if (
-          patchTrack.direction === "fwd" ||
-          patchTrack.direction === "rev" ||
-          patchTrack.direction === "pingpong" ||
-          patchTrack.direction === "rand"
-        ) {
-          target.direction = patchTrack.direction;
-        }
-        const oct = clampNum(patchTrack.baseOctave, 1, 5);
-        if (oct !== undefined) target.baseOctave = Math.round(oct);
-        if (Array.isArray(patchTrack.notes) && patchTrack.notes.length > 0) {
-          for (let i = 0; i < 16; i++) {
-            const v = patchTrack.notes[i % patchTrack.notes.length];
-            if (typeof v === "number" && Number.isFinite(v)) target.notes[i] = Math.max(0, Math.min(14, Math.round(v)));
-          }
-        }
-        if (Array.isArray(patchTrack.vel) && patchTrack.vel.length > 0) {
-          for (let i = 0; i < 16; i++) {
-            const v = patchTrack.vel[i % patchTrack.vel.length];
-            if (typeof v === "number" && Number.isFinite(v)) target.vel[i] = Math.max(0.15, Math.min(1, v));
-          }
-        }
-        if (Array.isArray(patchTrack.chance) && patchTrack.chance.length > 0) {
-          for (let i = 0; i < 16; i++) {
-            const v = patchTrack.chance[i % patchTrack.chance.length];
-            if (typeof v === "number" && Number.isFinite(v)) target.chance[i] = Math.max(0, Math.min(1, v));
-          }
-        }
-        if (Array.isArray(patchTrack.ratchet) && patchTrack.ratchet.length > 0) {
-          for (let i = 0; i < 16; i++) {
-            const v = patchTrack.ratchet[i % patchTrack.ratchet.length];
-            if (typeof v === "number" && Number.isFinite(v)) target.ratchet[i] = Math.max(1, Math.min(4, Math.round(v)));
-          }
-        }
-        const cut = clampNum(patchTrack.cutoff, 0.05, 1);
-        if (cut !== undefined) target.synth.cutoff = cut;
-        const res = clampNum(patchTrack.reso, 0, 0.92);
-        if (res !== undefined) target.synth.reso = res;
-        const dec = clampNum(patchTrack.decay, 0.1, 1);
-        if (dec !== undefined) target.synth.decay = dec;
-        const drv = clampNum(patchTrack.drive, 0, 1);
-        if (drv !== undefined) target.synth.drive = drv;
-        const spc = clampNum(patchTrack.space, 0, 1);
-        if (spc !== undefined) target.synth.space = spc;
-        const ech = clampNum(patchTrack.echo, 0, 1);
-        if (ech !== undefined) target.synth.echo = ech;
-        const tun = clampNum(patchTrack.tune, -12, 12);
-        if (tun !== undefined) target.synth.tune = Math.round(tun);
-        if (typeof patchTrack.slide === "boolean") target.synth.slide = patchTrack.slide;
-        const lvl = clampNum(patchTrack.level, 0, 1.2);
-        if (lvl !== undefined) target.level = lvl;
-        if (typeof patchTrack.mute === "boolean") target.mute = patchTrack.mute;
+        if (target) applyTrackRecipeToTarget(target, patchTrack);
       }
     }
     euclid.setState(nextEu, false);
   }
 
-  // 3. Master mixer & parallel deck layering
+  // 3. Master mixer, club bus feel & parallel deck layering
   if (recipe.mixer) {
     const applyDeck = (id: MixDeckId, cfg?: ExternalMixerDeck) => {
       if (!cfg) return;
@@ -4225,7 +4454,7 @@ function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
         else if (id === "euclid") powerEuclid = cfg.on;
         else powerDjs = cfg.on;
       }
-      const lvl = clampNum(cfg.level, 0, 1.25);
+      const lvl = clampExt(cfg.level, 0, 1.25);
       if (lvl !== undefined) masterMixer[id].level = lvl;
       if (typeof cfg.lowCut === "boolean") masterMixer[id].lowCut = cfg.lowCut;
       if (typeof cfg.rmxSend === "boolean") masterMixer[id].rmxSend = cfg.rmxSend;
@@ -4240,6 +4469,13 @@ function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
       powerRmx = recipe.mixer.rmxOn;
       rmx.setBypassed(!powerRmx);
     }
+    const pumpVal = clampExt(recipe.mixer.pump, 0, 1);
+    if (pumpVal !== undefined) masterBusFeel.pump = pumpVal;
+    const glueVal = clampExt(recipe.mixer.glue, 0, 1);
+    if (glueVal !== undefined) masterBusFeel.glue = glueVal;
+    if (recipe.mixer.kitPack && CC0_KITS.some((k) => k.id === recipe.mixer!.kitPack)) {
+      void applyCc0Kit(recipe.mixer.kitPack, true);
+    }
     const explicitlySet = [recipe.mixer.tr, recipe.mixer.traktor, recipe.mixer.euclid, recipe.mixer.djs].some(
       (d) => typeof d?.on === "boolean",
     );
@@ -4250,7 +4486,7 @@ function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
   }
 
   // 4. BPM & surface mode
-  const bpmVal = clampNum(recipe.bpm, 60, 200);
+  const bpmVal = clampExt(recipe.bpm, 60, 200);
   if (bpmVal !== undefined && !clock.following) {
     setBpm(bpmVal, "ai-recipe");
   }
@@ -4269,8 +4505,181 @@ function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
   }
 }
 
+function tweakExternalTrack(patchTrack: ExternalTrackRecipe): string {
+  if (!patchTrack || typeof patchTrack.id !== "string") return "";
+  const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+  const target = st.tracks.find((t) => t.id === patchTrack.id);
+  if (!target) return "";
+  checkpoint(`ai-tweak-${target.id}`);
+  applyTrackRecipeToTarget(target, patchTrack);
+  euclid.setState(st, false);
+  pushEuclidToEngine();
+  markSessionDirty();
+  const detail = patchTrack.patch
+    ? `${target.name} → ${patchTrack.patch}`
+    : typeof patchTrack.mute === "boolean"
+      ? `${target.name} ${patchTrack.mute ? "muted" : "back in"}`
+      : `Tweaked ${target.name}`;
+  say(detail);
+  return detail;
+}
+
+function tweakExternalMaster(cfg: ExternalMasterTweak): string {
+  if (!cfg || typeof cfg !== "object") return "";
+  checkpoint("ai-master");
+  const notes: string[] = [];
+  const bpmVal = clampExt(cfg.bpm, 60, 200);
+  if (bpmVal !== undefined && !clock.following) {
+    setBpm(bpmVal, "ai-master");
+    notes.push(`${Math.round(bpmVal)} BPM`);
+  }
+  const pumpVal = clampExt(cfg.pump, 0, 1);
+  if (pumpVal !== undefined) {
+    masterBusFeel.pump = pumpVal;
+    notes.push(`Pump ${Math.round(pumpVal * 100)}%`);
+  }
+  const glueVal = clampExt(cfg.glue, 0, 1);
+  if (glueVal !== undefined) {
+    masterBusFeel.glue = glueVal;
+    notes.push(`Glue ${Math.round(glueVal * 100)}%`);
+  }
+  if (cfg.kitPack && CC0_KITS.some((k) => k.id === cfg.kitPack)) {
+    void applyCc0Kit(cfg.kitPack, true);
+    notes.push(CC0_KITS.find((k) => k.id === cfg.kitPack)?.name ?? cfg.kitPack);
+  }
+  const euDirty =
+    cfg.key !== undefined ||
+    cfg.scale !== undefined ||
+    cfg.transpose !== undefined ||
+    cfg.shuffleId !== undefined ||
+    cfg.keyLockKick !== undefined;
+  if (euDirty) {
+    const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+    const kVal = clampExt(cfg.key, 0, 11);
+    if (kVal !== undefined) st.key = Math.round(kVal);
+    if (cfg.scale && SCALES.some((s) => s.id === cfg.scale)) st.scale = cfg.scale;
+    const trVal = clampExt(cfg.transpose, -12, 12);
+    if (trVal !== undefined) st.transpose = Math.round(trVal);
+    if (cfg.shuffleId && EUCLID_SHUFFLES.some((s) => s.id === cfg.shuffleId)) st.shuffleId = cfg.shuffleId;
+    if (typeof cfg.keyLockKick === "boolean") st.keyLockKick = cfg.keyLockKick;
+    euclid.setState(st, false);
+    notes.push("Euclid feel updated");
+  }
+  const rmxPatch: Partial<ReturnType<typeof rmx.current extends never ? never : () => typeof rmx.current>> = {};
+  let hasRmxPatch = false;
+  if (typeof cfg.rmxKillLow === "boolean") {
+    rmxPatch.killLow = cfg.rmxKillLow;
+    hasRmxPatch = true;
+    notes.push(cfg.rmxKillLow ? "Kill Lows" : "Lows back");
+  }
+  if (typeof cfg.rmxKillMid === "boolean") {
+    rmxPatch.killMid = cfg.rmxKillMid;
+    hasRmxPatch = true;
+  }
+  if (typeof cfg.rmxKillHigh === "boolean") {
+    rmxPatch.killHigh = cfg.rmxKillHigh;
+    hasRmxPatch = true;
+  }
+  const scAmt = clampExt(cfg.rmxSceneAmt, 0, 1);
+  if (scAmt !== undefined) {
+    rmxPatch.sceneAmount = scAmt;
+    hasRmxPatch = true;
+  }
+  if (hasRmxPatch) rmx.patchState(rmxPatch);
+  renderMasterMixer();
+  pushMasterMixerRouting();
+  markSessionDirty();
+  const summary = notes.join(" · ") || "Master updated";
+  say(summary);
+  return summary;
+}
+
+function evolveExternalGroove(action: ExternalEvolveAction): string {
+  const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+  checkpoint(`ai-evolve-${action}`);
+  let summary = "";
+  const kick = st.tracks.find((t) => t.id === "kick");
+  const hat = st.tracks.find((t) => t.id === "hat");
+  const perc = st.tracks.find((t) => t.id === "perc");
+  const bass = st.tracks.find((t) => t.id === "bass");
+  const arp = st.tracks.find((t) => t.id === "arp");
+  const dub = st.tracks.find((t) => t.id === "dub");
+
+  if (action === "mutate") {
+    mutateEuclidMelody(st);
+    summary = "Fresh in-key melody";
+  } else if (action === "more_energy") {
+    if (kick) kick.mute = false;
+    if (hat) {
+      hat.mute = false;
+      hat.pulses = Math.min(hat.steps, hat.pulses + 2);
+      hat.overrides.fill(0);
+    }
+    if (perc) {
+      perc.mute = false;
+      perc.pulses = Math.min(perc.steps, Math.max(perc.pulses + 1, 4));
+      perc.overrides.fill(0);
+    }
+    if (bass) {
+      bass.synth.cutoff = Math.min(0.95, bass.synth.cutoff + 0.12);
+      bass.synth.drive = Math.min(0.92, bass.synth.drive + 0.1);
+    }
+    if (arp) {
+      arp.mute = false;
+      arp.synth.cutoff = Math.min(0.95, arp.synth.cutoff + 0.12);
+    }
+    masterBusFeel.pump = Math.min(0.88, masterBusFeel.pump + 0.08);
+    summary = "Energy up (brighter synth + more hats & pump)";
+  } else if (action === "darker") {
+    if (bass) {
+      bass.synth.cutoff = Math.max(0.18, bass.synth.cutoff - 0.14);
+      bass.synth.space = Math.min(0.55, bass.synth.space + 0.08);
+    }
+    if (arp) {
+      arp.synth.cutoff = Math.max(0.22, arp.synth.cutoff - 0.16);
+      arp.synth.space = Math.min(0.9, arp.synth.space + 0.12);
+      arp.synth.echo = Math.min(0.92, arp.synth.echo + 0.1);
+    }
+    if (dub) {
+      dub.synth.cutoff = Math.max(0.2, dub.synth.cutoff - 0.12);
+      dub.synth.space = Math.min(0.95, dub.synth.space + 0.14);
+      dub.synth.echo = Math.min(0.94, dub.synth.echo + 0.1);
+    }
+    if (st.scale === "major") st.scale = "dorian";
+    else if (st.scale === "dorian") st.scale = "minor";
+    summary = "Darker filter + deeper club space";
+  } else if (action === "swap_bass" && bass) {
+    const patches = euclidPatchesForKind("bass");
+    const cur = Math.max(0, patches.findIndex((p) => p.id === bass.synth.patch));
+    const next = patches[(cur + 1) % patches.length]!;
+    applyEuclidPatch(bass, next.id);
+    summary = `Bass → ${next.name}`;
+  } else if (action === "drop_kick" && kick) {
+    kick.mute = !kick.mute;
+    summary = kick.mute ? "Kick dropped (breakdown)" : "Kick back in (drop!)";
+  } else if (action === "full_drop") {
+    for (const tr of st.tracks) tr.mute = false;
+    masterBusFeel.pump = Math.max(0.54, masterBusFeel.pump);
+    rmx.patchState({ killLow: false, killMid: false, killHigh: false, sceneAmount: 0 });
+    summary = "Full drop (all tracks live + kills cleared)";
+  }
+
+  euclid.setState(st, false);
+  renderMasterMixer();
+  pushMasterMixerRouting();
+  markSessionDirty();
+  if (summary) say(summary);
+  return summary;
+}
+
 window.addEventListener("message", (event: MessageEvent) => {
-  const data = event.data as { type?: string; recipe?: ExternalGrooveRecipe } | null;
+  const data = event.data as {
+    type?: string;
+    recipe?: ExternalGrooveRecipe;
+    track?: ExternalTrackRecipe;
+    master?: ExternalMasterTweak;
+    action?: ExternalEvolveAction;
+  } | null;
   if (!data || typeof data !== "object") return;
   const reply = (payload: Record<string, unknown>) => {
     try {
@@ -4280,10 +4689,27 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
   };
   if (data.type === "undeck5:ping") {
-    reply({ type: "undeck5:ready", version: "0.3.0", bpm: spec.bpm, playing: audio.playing });
+    reply({
+      type: "undeck5:ready",
+      version: "0.4.0",
+      bpm: spec.bpm,
+      playing: audio.playing,
+      kitPack: masterBusFeel.kitPack,
+      pump: masterBusFeel.pump,
+      glue: masterBusFeel.glue,
+    });
   } else if (data.type === "undeck5:apply-recipe" && data.recipe) {
     applyExternalRecipe(data.recipe);
     reply({ type: "undeck5:recipe-applied", ok: true, title: data.recipe.title ?? "", bpm: spec.bpm, playing: audio.playing });
+  } else if (data.type === "undeck5:tweak-track" && data.track) {
+    const summary = tweakExternalTrack(data.track);
+    reply({ type: "undeck5:tweaked", ok: Boolean(summary), trackId: data.track.id, summary });
+  } else if (data.type === "undeck5:set-master" && data.master) {
+    const summary = tweakExternalMaster(data.master);
+    reply({ type: "undeck5:master-updated", ok: true, bpm: spec.bpm, summary });
+  } else if (data.type === "undeck5:evolve" && data.action) {
+    const summary = evolveExternalGroove(data.action);
+    reply({ type: "undeck5:evolved", ok: Boolean(summary), action: data.action, summary });
   } else if (data.type === "undeck5:transport") {
     void togglePlay().catch(() => {});
   }
@@ -4295,6 +4721,7 @@ if (!SINGLE) setupPwa($<HTMLButtonElement>("install"));
 rmx.setBypassed(!powerRmx);
 audio.prepare(); // compile the core now; audio itself waits for Play
 commit({ markModified: false });
+if (!__P5_SINGLE__) void applyCc0Kit(masterBusFeel.kitPack, true);
 setPocketPage(1);
 applyPocket(pocketWanted(), false);
 booting = false;

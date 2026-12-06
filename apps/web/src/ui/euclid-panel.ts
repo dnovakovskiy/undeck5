@@ -31,7 +31,7 @@ import {
 
 export interface EuclidPanelCallbacks {
   onStateChange: (state: EuclidState, prevJson?: string, key?: string) => void;
-  onPresetBpm: (bpm: number) => void;
+  onPresetBpm: (bpm: number, presetId?: string) => void;
   onAudition: (payload: Record<string, unknown>) => void;
   onSay: (msg: string) => void;
 }
@@ -239,6 +239,23 @@ export class EuclidPanelController {
     if (tr) this.auditionStep(tr, 0);
   }
 
+  /** Returns the track synth settings with optional Key-Lock Kick harmonic tuning applied. */
+  private effectiveSynth(tr: EuclidTrack): EuclidTrack["synth"] {
+    if (
+      this.state.keyLockKick &&
+      tr.kind === "drum" &&
+      (tr.drumVoiceIdx === 0 || tr.drumVoiceIdx === 2 || tr.drumVoiceIdx === 3 || tr.drumVoiceIdx === 4)
+    ) {
+      let delta = (((this.state.key + this.state.transpose - 5) % 12) + 12) % 12;
+      if (delta > 6) delta -= 12;
+      return {
+        ...tr.synth,
+        tune: Math.max(-12, Math.min(12, (tr.synth.tune ?? 0) + delta)),
+      };
+    }
+    return { ...tr.synth };
+  }
+
   /** Serializes current state with pre-resolved MIDI & chord notes for zero-allocation EngineHost playback. */
   buildHostPayload(opts: {
     enabled: boolean;
@@ -258,7 +275,7 @@ export class EuclidPanelController {
       tracks: this.state.tracks.map((tr) => {
         const hits = effectiveTrackHits(tr);
         const midiNotes: number[] = [];
-        const chordNotes: Array<[number, number, number]> = [];
+        const chordNotes: Array<[number, number, number, number]> = [];
         for (let i = 0; i < tr.steps; i++) {
           const deg = tr.notes[i] ?? 0;
           const m = scaleDegreeToMidi(deg, this.state.key, this.state.scale, tr.baseOctave, this.state.transpose);
@@ -266,7 +283,7 @@ export class EuclidPanelController {
           chordNotes.push(
             tr.kind === "dub"
               ? scaleChordMidiNotes(deg, this.state.key, this.state.scale, tr.baseOctave, this.state.transpose)
-              : [m, m + 3, m + 7],
+              : [m, m + 3, m + 7, m + 10],
           );
         }
         return {
@@ -286,7 +303,7 @@ export class EuclidPanelController {
           level: tr.level,
           mute: tr.mute,
           solo: tr.solo,
-          synth: { ...tr.synth },
+          synth: this.effectiveSynth(tr),
         };
       }),
     };
@@ -354,7 +371,7 @@ export class EuclidPanelController {
       const preset = EUCLID_PRESETS.find((p) => p.id === this.presetEl.value);
       if (!preset) return;
       this.state = preset.create();
-      this.cb.onPresetBpm(preset.bpm);
+      this.cb.onPresetBpm(preset.bpm, preset.id);
       this.emit();
     });
 
@@ -444,7 +461,7 @@ export class EuclidPanelController {
       midi,
       chord,
       vel: (tr.vel[stepIdx] ?? 0.85) * tr.level,
-      synth: tr.synth,
+      synth: this.effectiveSynth(tr),
     });
   }
 
@@ -799,6 +816,26 @@ export class EuclidPanelController {
         this.emit();
       });
       actionsRow.appendChild(slideBtn);
+    } else if (tr.kind === "drum") {
+      const rootName = KEY_NAMES[(((this.state.key + this.state.transpose) % 12) + 12) % 12] ?? "F";
+      const keyLockBtn = document.createElement("button");
+      keyLockBtn.type = "button";
+      keyLockBtn.id = "eu-keylock-kick";
+      keyLockBtn.className = "toggle small";
+      keyLockBtn.textContent = this.state.keyLockKick ? `Key-lock ${rootName}` : "Key-lock off";
+      keyLockBtn.title = "Tune kick and tom drums automatically to match the active scale key";
+      keyLockBtn.setAttribute("aria-pressed", String(Boolean(this.state.keyLockKick)));
+      keyLockBtn.addEventListener("click", () => {
+        this.state.keyLockKick = !this.state.keyLockKick;
+        this.auditionStep(tr, 0);
+        this.emit();
+        this.cb.onSay(
+          this.state.keyLockKick
+            ? `Key-lock Kick ON (${rootName} fundamental)`
+            : "Key-lock Kick OFF (free drum tuning)",
+        );
+      });
+      actionsRow.appendChild(keyLockBtn);
     }
     const randSoundBtn = document.createElement("button");
     randSoundBtn.type = "button";
