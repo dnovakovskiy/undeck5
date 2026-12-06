@@ -52,7 +52,20 @@ import { formatDb, Meter } from "./ui/meter";
 import { RmxPanel } from "./ui/rmx-panel";
 import { SampleBankController } from "./ui/sample-bank";
 import { EuclidPanelController } from "./ui/euclid-panel";
-import { defaultEuclidState, defaultMasterMixer, type EuclidState, type MasterDeckChannel, type MasterMixerState } from "./euclid";
+import {
+  applyEuclidPatch,
+  defaultEuclidState,
+  defaultMasterMixer,
+  EUCLID_PRESETS,
+  EUCLID_SHUFFLES,
+  SCALES,
+  type EuclidDirection,
+  type EuclidShuffleId,
+  type EuclidState,
+  type MasterDeckChannel,
+  type MasterMixerState,
+  type ScaleId,
+} from "./euclid";
 import { template } from "./ui/template";
 import {
   defaultTraktorSpec,
@@ -4021,6 +4034,258 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     wakeLock = null;
     void syncWakeLock();
+  }
+});
+
+// ---- External host bridge (postMessage API for AI Studio / voice wrappers) ----
+
+interface ExternalTrackRecipe {
+  id: string;
+  steps?: number;
+  pulses?: number;
+  rotate?: number;
+  direction?: EuclidDirection;
+  patch?: string;
+  baseOctave?: number;
+  notes?: number[];
+  vel?: number[];
+  chance?: number[];
+  ratchet?: number[];
+  cutoff?: number;
+  reso?: number;
+  decay?: number;
+  drive?: number;
+  space?: number;
+  echo?: number;
+  tune?: number;
+  slide?: boolean;
+  level?: number;
+  mute?: boolean;
+}
+
+interface ExternalMixerDeck {
+  on?: boolean;
+  level?: number;
+  lowCut?: boolean;
+  rmxSend?: boolean;
+}
+
+interface ExternalGrooveRecipe {
+  title?: string;
+  bpm?: number;
+  surface?: SurfaceMode;
+  euclid?: {
+    presetId?: string;
+    key?: number;
+    scale?: ScaleId;
+    transpose?: number;
+    shuffleId?: EuclidShuffleId;
+    tracks?: ExternalTrackRecipe[];
+  };
+  tr?: {
+    presetId?: string;
+    kitId?: string;
+  };
+  mixer?: {
+    tr?: ExternalMixerDeck;
+    traktor?: ExternalMixerDeck;
+    euclid?: ExternalMixerDeck;
+    djs?: ExternalMixerDeck;
+    rmxOn?: boolean;
+    openDrawer?: boolean;
+  };
+  autoplay?: boolean;
+}
+
+function applyExternalRecipe(recipe: ExternalGrooveRecipe): void {
+  if (!recipe || typeof recipe !== "object") return;
+  checkpoint("ai-recipe");
+  const clampNum = (v: unknown, lo: number, hi: number): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined;
+
+  // 1. Optional TR Drums preset & kit
+  if (recipe.tr) {
+    if (recipe.tr.presetId) {
+      const p = PRESETS.find((x) => x.id === recipe.tr!.presetId);
+      if (p) {
+        spec = p.spec();
+        activePresetId = p.id;
+        syncFxFromSpec(spec);
+      }
+    }
+    if (recipe.tr.kitId) {
+      const k = KITS.find((x) => x.id === recipe.tr!.kitId);
+      if (k) {
+        spec = applyKitToSpec(spec, k);
+        activeKitId = k.id;
+      }
+    }
+  }
+
+  // 2. Euclid state (preset base + per-track patch, rhythm, notes, synth sculpting)
+  if (recipe.euclid) {
+    const basePreset = recipe.euclid.presetId
+      ? EUCLID_PRESETS.find((p) => p.id === recipe.euclid!.presetId)
+      : undefined;
+    const nextEu: EuclidState = basePreset
+      ? basePreset.create()
+      : (JSON.parse(JSON.stringify(euclid.getState())) as EuclidState);
+
+    const kVal = clampNum(recipe.euclid.key, 0, 11);
+    if (kVal !== undefined) nextEu.key = Math.round(kVal);
+    if (recipe.euclid.scale && SCALES.some((s) => s.id === recipe.euclid!.scale)) {
+      nextEu.scale = recipe.euclid.scale;
+    }
+    const trVal = clampNum(recipe.euclid.transpose, -12, 12);
+    if (trVal !== undefined) nextEu.transpose = Math.round(trVal);
+    if (recipe.euclid.shuffleId && EUCLID_SHUFFLES.some((s) => s.id === recipe.euclid!.shuffleId)) {
+      nextEu.shuffleId = recipe.euclid.shuffleId;
+    }
+
+    if (Array.isArray(recipe.euclid.tracks)) {
+      for (const patchTrack of recipe.euclid.tracks) {
+        const target = nextEu.tracks.find((t) => t.id === patchTrack.id);
+        if (!target) continue;
+        if (typeof patchTrack.patch === "string" && patchTrack.patch) {
+          applyEuclidPatch(target, patchTrack.patch);
+        }
+        const st = clampNum(patchTrack.steps, 1, 16);
+        if (st !== undefined) target.steps = Math.round(st);
+        const pu = clampNum(patchTrack.pulses, 0, target.steps);
+        if (pu !== undefined) {
+          target.pulses = Math.round(pu);
+          target.overrides.fill(0);
+        }
+        const ro = clampNum(patchTrack.rotate, 0, Math.max(0, target.steps - 1));
+        if (ro !== undefined) target.rotate = Math.round(ro);
+        if (
+          patchTrack.direction === "fwd" ||
+          patchTrack.direction === "rev" ||
+          patchTrack.direction === "pingpong" ||
+          patchTrack.direction === "rand"
+        ) {
+          target.direction = patchTrack.direction;
+        }
+        const oct = clampNum(patchTrack.baseOctave, 1, 5);
+        if (oct !== undefined) target.baseOctave = Math.round(oct);
+        if (Array.isArray(patchTrack.notes) && patchTrack.notes.length > 0) {
+          for (let i = 0; i < 16; i++) {
+            const v = patchTrack.notes[i % patchTrack.notes.length];
+            if (typeof v === "number" && Number.isFinite(v)) target.notes[i] = Math.max(0, Math.min(14, Math.round(v)));
+          }
+        }
+        if (Array.isArray(patchTrack.vel) && patchTrack.vel.length > 0) {
+          for (let i = 0; i < 16; i++) {
+            const v = patchTrack.vel[i % patchTrack.vel.length];
+            if (typeof v === "number" && Number.isFinite(v)) target.vel[i] = Math.max(0.15, Math.min(1, v));
+          }
+        }
+        if (Array.isArray(patchTrack.chance) && patchTrack.chance.length > 0) {
+          for (let i = 0; i < 16; i++) {
+            const v = patchTrack.chance[i % patchTrack.chance.length];
+            if (typeof v === "number" && Number.isFinite(v)) target.chance[i] = Math.max(0, Math.min(1, v));
+          }
+        }
+        if (Array.isArray(patchTrack.ratchet) && patchTrack.ratchet.length > 0) {
+          for (let i = 0; i < 16; i++) {
+            const v = patchTrack.ratchet[i % patchTrack.ratchet.length];
+            if (typeof v === "number" && Number.isFinite(v)) target.ratchet[i] = Math.max(1, Math.min(4, Math.round(v)));
+          }
+        }
+        const cut = clampNum(patchTrack.cutoff, 0.05, 1);
+        if (cut !== undefined) target.synth.cutoff = cut;
+        const res = clampNum(patchTrack.reso, 0, 0.92);
+        if (res !== undefined) target.synth.reso = res;
+        const dec = clampNum(patchTrack.decay, 0.1, 1);
+        if (dec !== undefined) target.synth.decay = dec;
+        const drv = clampNum(patchTrack.drive, 0, 1);
+        if (drv !== undefined) target.synth.drive = drv;
+        const spc = clampNum(patchTrack.space, 0, 1);
+        if (spc !== undefined) target.synth.space = spc;
+        const ech = clampNum(patchTrack.echo, 0, 1);
+        if (ech !== undefined) target.synth.echo = ech;
+        const tun = clampNum(patchTrack.tune, -12, 12);
+        if (tun !== undefined) target.synth.tune = Math.round(tun);
+        if (typeof patchTrack.slide === "boolean") target.synth.slide = patchTrack.slide;
+        const lvl = clampNum(patchTrack.level, 0, 1.2);
+        if (lvl !== undefined) target.level = lvl;
+        if (typeof patchTrack.mute === "boolean") target.mute = patchTrack.mute;
+      }
+    }
+    euclid.setState(nextEu, false);
+  }
+
+  // 3. Master mixer & parallel deck layering
+  if (recipe.mixer) {
+    const applyDeck = (id: MixDeckId, cfg?: ExternalMixerDeck) => {
+      if (!cfg) return;
+      if (typeof cfg.on === "boolean") {
+        if (id === "tr") powerTr = cfg.on;
+        else if (id === "traktor") powerTraktor = cfg.on;
+        else if (id === "euclid") powerEuclid = cfg.on;
+        else powerDjs = cfg.on;
+      }
+      const lvl = clampNum(cfg.level, 0, 1.25);
+      if (lvl !== undefined) masterMixer[id].level = lvl;
+      if (typeof cfg.lowCut === "boolean") masterMixer[id].lowCut = cfg.lowCut;
+      if (typeof cfg.rmxSend === "boolean") masterMixer[id].rmxSend = cfg.rmxSend;
+      masterMixer[id].mute = false;
+      masterMixer[id].solo = false;
+    };
+    applyDeck("tr", recipe.mixer.tr);
+    applyDeck("traktor", recipe.mixer.traktor);
+    applyDeck("euclid", recipe.mixer.euclid);
+    applyDeck("djs", recipe.mixer.djs);
+    if (typeof recipe.mixer.rmxOn === "boolean") {
+      powerRmx = recipe.mixer.rmxOn;
+      rmx.setBypassed(!powerRmx);
+    }
+    const explicitlySet = [recipe.mixer.tr, recipe.mixer.traktor, recipe.mixer.euclid, recipe.mixer.djs].some(
+      (d) => typeof d?.on === "boolean",
+    );
+    if (explicitlySet) manualDeckMix = true;
+    if (typeof recipe.mixer.openDrawer === "boolean") {
+      setDrawer("mixer", recipe.mixer.openDrawer);
+    }
+  }
+
+  // 4. BPM & surface mode
+  const bpmVal = clampNum(recipe.bpm, 60, 200);
+  if (bpmVal !== undefined && !clock.following) {
+    setBpm(bpmVal, "ai-recipe");
+  }
+  const nextSurface: SurfaceMode =
+    recipe.surface && ["sequencer", "traktor", "euclid", "djs", "rmx", "booth"].includes(recipe.surface)
+      ? recipe.surface
+      : "euclid";
+  setSurfaceMode(nextSurface);
+  renderMachinePowerControls();
+  commit();
+  pushMasterMixerRouting();
+
+  if (recipe.title) say(`Loaded: ${recipe.title}`);
+  if (recipe.autoplay && !audio.playing) {
+    void togglePlay().catch(() => {});
+  }
+}
+
+window.addEventListener("message", (event: MessageEvent) => {
+  const data = event.data as { type?: string; recipe?: ExternalGrooveRecipe } | null;
+  if (!data || typeof data !== "object") return;
+  const reply = (payload: Record<string, unknown>) => {
+    try {
+      (event.source as WindowProxy | null)?.postMessage(payload, event.origin === "null" ? "*" : event.origin || "*");
+    } catch {
+      /* ignore cross-origin postMessage errors */
+    }
+  };
+  if (data.type === "undeck5:ping") {
+    reply({ type: "undeck5:ready", version: "0.3.0", bpm: spec.bpm, playing: audio.playing });
+  } else if (data.type === "undeck5:apply-recipe" && data.recipe) {
+    applyExternalRecipe(data.recipe);
+    reply({ type: "undeck5:recipe-applied", ok: true, title: data.recipe.title ?? "", bpm: spec.bpm, playing: audio.playing });
+  } else if (data.type === "undeck5:transport") {
+    void togglePlay().catch(() => {});
   }
 });
 

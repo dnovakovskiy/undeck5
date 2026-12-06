@@ -226,5 +226,36 @@ test("Euclid hotkeys stay isolated (zero TR bleed), Undo restores Euclid + Mixer
   await page.keyboard.press("Escape");
   await expect(page.locator("#master-mixer-drawer")).not.toHaveClass(/open/);
 
+  // External postMessage recipe API (used by apps/ai-studio voice wrapper) applies BPM, synths, and mixer + supports Undo.
+  await page.evaluate(() => {
+    window.postMessage(
+      {
+        type: "undeck5:apply-recipe",
+        recipe: {
+          title: "Melodic Afterhours",
+          bpm: 129,
+          surface: "euclid",
+          euclid: {
+            key: 9,
+            scale: "minor",
+            shuffleId: "linn",
+            tracks: [
+              { id: "bass", patch: "reese", steps: 14, pulses: 8, rotate: 2 },
+              { id: "arp", patch: "supersaw", steps: 10, pulses: 6, rotate: 1 },
+              { id: "dub", patch: "lush_pad", steps: 16, pulses: 2, rotate: 0 },
+            ],
+          },
+          mixer: { tr: { on: true, level: 0.85 }, euclid: { on: true, lowCut: true } },
+          autoplay: false,
+        },
+      },
+      "*",
+    );
+  });
+  await expect(page.locator("#bpm")).toHaveValue("129");
+  await expect(page.locator('.eu-row[data-eu-track="bass"] .eu-row-patch')).toHaveValue("reese");
+  await expect(page.locator('.eu-row[data-eu-track="arp"] .eu-row-patch')).toHaveValue("supersaw");
+  await expect(page.locator("#master-mixer-label")).toHaveText("Mix · 2 live");
+
   expect(errors).toEqual([]);
 });

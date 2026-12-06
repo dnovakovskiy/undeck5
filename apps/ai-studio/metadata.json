@@ -1,0 +1,7 @@
+{
+  "name": "undeck5 AI Studio Voice Wrapper",
+  "description": "Speak or type a club groove style in Russian or English and Gemini 2.5 Flash builds a live polymetric drum, synth, and mixer setup directly inside undeck5.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
