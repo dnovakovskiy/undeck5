@@ -103,7 +103,6 @@ export class SampleBankController {
     this.dirInput = root.querySelector<HTMLInputElement>("#samples-folder-input")!;
     this.loadFavorites();
     this.bind(root);
-    void this.refreshBridgeCatalog();
   }
 
   getLoaded(voice: VoiceId): LoadedVoiceSample | null {
