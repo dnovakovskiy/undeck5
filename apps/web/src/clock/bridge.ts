@@ -67,6 +67,7 @@ const BACKOFF_MAX_MS = 10_000;
  */
 export async function discoverBridgeUrl(): Promise<string | null> {
   if (__P5_SINGLE__) return null;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
   try {
     if (!/^https?:$/.test(location.protocol)) return null;
     const res = await fetch(new URL("/bridge.json", location.origin).href, { cache: "no-store" });

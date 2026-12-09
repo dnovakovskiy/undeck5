@@ -50,6 +50,11 @@ function isShell(url) {
 async function networkFirst(request) {
   const cache = await caches.open(CACHE);
   const fromCache = async () => (await cache.match(request, MATCH)) || (await cache.match(SHELL, MATCH));
+  // Short-circuit straight to cache when offline so subresource revalidation never logs ERR_INTERNET_DISCONNECTED.
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    const cached = await fromCache();
+    if (cached) return cached;
+  }
   let timer;
   const network = fetch(request.url, { cache: "no-cache", credentials: "same-origin" }).then((response) => {
     // Refresh the offline shell only from the shell itself: another page
