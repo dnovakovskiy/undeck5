@@ -300,13 +300,19 @@ export function template(o: TemplateOptions): string {
         <span>8 RGB Pads mode</span>
         <select id="mc-pad-role" aria-label="MIDI pad performance mode">
           <option value="dj_live">DJ Live (follows active machine)</option>
+          <option value="euclid_scenes">Euclid Scenes A/B/C/D + Drops</option>
           <option value="drums">8-Pad Drum Kit (always drums)</option>
           <option value="mutes">Euclid Track Mutes + Drop</option>
         </select>
       </label>
       <div class="mc-toggles">
-        <label class="switch" for="mc-keys-on"><input id="mc-keys-on" type="checkbox" checked /><span>32 Keys → Synth</span></label>
-        <label class="switch" for="mc-keys-scale"><input id="mc-keys-scale" type="checkbox" checked /><span>Scale-lock keys</span></label>
+        <select id="mc-keys-mode" aria-label="32 mini-keys mode" title="What the 32 mini-keys control">
+          <option value="play">32 Keys: Play Synth</option>
+          <option value="transpose">32 Keys: Transpose Groove</option>
+          <option value="off">32 Keys: Off</option>
+        </select>
+        <label class="switch" for="mc-keys-scale"><input id="mc-keys-scale" type="checkbox" checked /><span>Scale-lock</span></label>
+        <label class="switch" for="mc-led-out"><input id="mc-led-out" type="checkbox" checked /><span>LED Out</span></label>
       </div>
     </div>
     <div class="mc-monitor" role="status" aria-live="polite">
@@ -519,6 +525,13 @@ export function template(o: TemplateOptions): string {
       <div class="eu-brand">
         <h2 id="euclid-title">Euclid</h2>
         <select id="eu-preset" aria-label="Euclid preset"></select>
+        <div class="eu-slots" id="eu-slots" role="group" aria-label="Euclid pattern slots A to D">
+          <button type="button" class="toggle small eu-slot-btn" data-eu-slot="a" aria-pressed="true" title="Slot A: Main groove (quantizes to next bar while playing; tap twice for instant switch)">A</button>
+          <button type="button" class="toggle small eu-slot-btn" data-eu-slot="b" aria-pressed="false" title="Slot B: Minimal intro (quantizes to next bar while playing; tap twice for instant switch)">B</button>
+          <button type="button" class="toggle small eu-slot-btn" data-eu-slot="c" aria-pressed="false" title="Slot C: Breakdown / no kick (quantizes to next bar while playing; tap twice for instant switch)">C</button>
+          <button type="button" class="toggle small eu-slot-btn" data-eu-slot="d" aria-pressed="false" title="Slot D: Peak / drop (quantizes to next bar while playing; tap twice for instant switch)">D</button>
+          <button id="eu-slot-copy" type="button" class="small eu-slot-copy eu-booth-hide" title="Copy active slot to the next slot (A → B → C → D)">Copy</button>
+        </div>
         <div class="eu-scale-group" role="group" aria-label="Musical key and scale">
           <select id="eu-key" aria-label="Musical key"></select>
           <select id="eu-scale" aria-label="Musical scale"></select>

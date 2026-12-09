@@ -9,6 +9,7 @@ import {
   type MidiControllerMapping,
   type MidiControllerPort,
   type MidiControllerPresetId,
+  type MidiKeysMode,
   type MidiLearnTarget,
   type MidiPadRole,
 } from "../midi-controller";
@@ -39,8 +40,9 @@ export class MidiControllerPanel {
   private readonly portSelect: HTMLSelectElement;
   private readonly presetSelect: HTMLSelectElement;
   private readonly roleSelect: HTMLSelectElement;
-  private readonly keysCheck: HTMLInputElement;
+  private readonly keysModeSelect: HTMLSelectElement;
   private readonly scaleLockCheck: HTMLInputElement;
+  private readonly ledOutCheck: HTMLInputElement;
   private readonly monitorEl: HTMLElement;
   private readonly monitorCancelBtn: HTMLButtonElement;
   private readonly bankABtn: HTMLButtonElement;
@@ -61,8 +63,9 @@ export class MidiControllerPanel {
     this.portSelect = root.querySelector<HTMLSelectElement>("#mc-port")!;
     this.presetSelect = root.querySelector<HTMLSelectElement>("#mc-preset")!;
     this.roleSelect = root.querySelector<HTMLSelectElement>("#mc-pad-role")!;
-    this.keysCheck = root.querySelector<HTMLInputElement>("#mc-keys-on")!;
+    this.keysModeSelect = root.querySelector<HTMLSelectElement>("#mc-keys-mode")!;
     this.scaleLockCheck = root.querySelector<HTMLInputElement>("#mc-keys-scale")!;
+    this.ledOutCheck = root.querySelector<HTMLInputElement>("#mc-led-out")!;
     this.monitorEl = root.querySelector<HTMLElement>("#mc-monitor-text")!;
     this.monitorCancelBtn = root.querySelector<HTMLButtonElement>("#mc-learn-cancel")!;
     this.bankABtn = root.querySelector<HTMLButtonElement>("#mc-bank-a")!;
@@ -98,11 +101,22 @@ export class MidiControllerPanel {
       this.engine.updateOptions({ padRole: (this.roleSelect.value as MidiPadRole) || "dj_live" });
       this.render();
     });
-    this.keysCheck.addEventListener("change", () => {
-      this.engine.updateOptions({ keysEnabled: this.keysCheck.checked });
+    this.keysModeSelect.addEventListener("change", () => {
+      const mode = (this.keysModeSelect.value as MidiKeysMode) || "play";
+      this.engine.updateOptions({ keysMode: mode });
+      this.cb.onSay(
+        mode === "transpose"
+          ? "32 Mini-Keys set to Live Transpose (C3 = 0 st, shifts entire Euclid groove)."
+          : mode === "play"
+            ? "32 Mini-Keys set to Play Euclid Synth."
+            : "32 Mini-Keys muted.",
+      );
     });
     this.scaleLockCheck.addEventListener("change", () => {
       this.engine.updateOptions({ keysScaleLock: this.scaleLockCheck.checked });
+    });
+    this.ledOutCheck.addEventListener("change", () => {
+      this.engine.updateOptions({ ledFeedback: this.ledOutCheck.checked });
     });
     this.root.querySelector("#mc-calibrate")?.addEventListener("click", () => {
       this.engine.startQuickCalibrate();
@@ -245,8 +259,9 @@ export class MidiControllerPanel {
     this.renderPorts();
     this.presetSelect.value = m.presetId;
     this.roleSelect.value = m.padRole;
-    this.keysCheck.checked = m.keysEnabled;
+    this.keysModeSelect.value = this.engine.effectiveKeysMode;
     this.scaleLockCheck.checked = m.keysScaleLock;
+    this.ledOutCheck.checked = m.ledFeedback !== false;
     this.bankABtn.setAttribute("aria-pressed", String(!this.bankB));
     this.bankBBtn.setAttribute("aria-pressed", String(this.bankB));
 

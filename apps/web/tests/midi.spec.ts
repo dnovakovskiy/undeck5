@@ -123,12 +123,24 @@ test("M-Audio Oxygen Pro Mini: dual-port auto-detect, RGB pads, knobs, faders, m
     };
     const usbPort = makePort("oxy-usb", "Oxygen Pro Mini USB MIDI", "M-Audio");
     const mackiePort = makePort("oxy-mackie", "Oxygen Pro Mini Mackie/HUI", "M-Audio");
-    (window as unknown as { __oxySend: (port: "usb" | "mackie", bytes: number[]) => void }).__oxySend = (
+    const ledLog: number[][] = [];
+    const outPort = {
+      id: "oxy-out",
+      name: "Oxygen Pro Mini USB MIDI",
+      manufacturer: "M-Audio",
+      state: "connected",
+      type: "output",
+      send(bytes: number[] | Uint8Array) {
+        ledLog.push(Array.from(bytes));
+      },
+    };
+    (window as unknown as { __oxySend: (port: "usb" | "mackie", bytes: number[]) => void; __oxyLeds: number[][] }).__oxySend = (
       port,
       bytes,
     ) => {
       (port === "mackie" ? mackiePort : usbPort).emit(bytes);
     };
+    (window as unknown as { __oxyLeds: number[][] }).__oxyLeds = ledLog;
     Object.defineProperty(navigator, "requestMIDIAccess", {
       configurable: true,
       value: async () => ({
@@ -136,7 +148,7 @@ test("M-Audio Oxygen Pro Mini: dual-port auto-detect, RGB pads, knobs, faders, m
           [usbPort.id, usbPort],
           [mackiePort.id, mackiePort],
         ]),
-        outputs: new Map(),
+        outputs: new Map([[outPort.id, outPort]]),
         sysexEnabled: false,
         addEventListener() {},
         onstatechange: null,
@@ -204,6 +216,21 @@ test("M-Audio Oxygen Pro Mini: dual-port auto-detect, RGB pads, knobs, faders, m
   // 7. Mackie Stop halts playback
   await send("mackie", [0x90, 93, 127]);
   await expect(page.locator("#play")).toHaveAttribute("aria-pressed", "false");
+
+  // 8. Euclid Scenes A/B/C/D pad role + 32 Mini-Keys Live Transpose mode + MIDI Out RGB LED feedback
+  await page.locator("#mode-euclid").click();
+  await page.locator("#mc-pad-role").selectOption("euclid_scenes");
+  await expect(page.locator("#mc-pads")).toContainText("Slot C · Break");
+  await send("usb", [0x99, 38, 115]); // Pad 3 -> Slot C (Breakdown, Kick muted)
+  await expect(page.locator('[data-eu-slot="c"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).toHaveClass(/muted/);
+
+  await page.locator("#mc-keys-mode").selectOption("transpose");
+  await send("usb", [0x90, 64, 100]); // E3 = +4 semitones above C3 (60)
+  await expect(page.locator("#eu-transpose-out")).toHaveText("+4 st");
+
+  const ledCount = await page.evaluate(() => (window as unknown as { __oxyLeds: number[][] }).__oxyLeds.length);
+  expect(ledCount, "MIDI Out RGB pad LED packets sent to Oxygen Pro Mini").toBeGreaterThan(0);
 
   // Reload and confirm learned CC 28 persisted in localStorage
   await page.reload();

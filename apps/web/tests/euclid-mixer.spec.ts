@@ -279,7 +279,7 @@ test("Amsterdam House preset, CC0 drum kits, Sidechain Pump, Club Glue, Key-lock
   await page.locator('.eu-row[data-eu-track="kick"] .eu-track-btn').click();
   const keyLockBtn = page.locator("#eu-keylock-kick");
   await expect(keyLockBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(keyLockBtn).toContainText("Key-lock D");
+  await expect(keyLockBtn).toContainText("Key D");
   await keyLockBtn.click();
   await expect(keyLockBtn).toHaveAttribute("aria-pressed", "false");
   await keyLockBtn.click();
@@ -326,6 +326,54 @@ test("Amsterdam House preset, CC0 drum kits, Sidechain Pump, Club Glue, Key-lock
   });
   await expect(page.locator('.eu-row[data-eu-track="kick"]')).not.toHaveClass(/muted/);
   await expect(page.locator('.eu-row[data-eu-track="bass"] .eu-row-patch')).toHaveValue("reese");
+
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  expect(errors).toEqual([]);
+});
+
+test("Euclid A/B/C/D live slots (quantized + instant cut) and Drum REV, Attack, Layer & Mini-Waveform", async ({
+  page,
+}) => {
+  const errors = guard(page);
+  await page.goto("/");
+  await page.locator("#mode-euclid").click();
+  await page.locator("#eu-preset").selectOption("amsterdam-house");
+
+  // Slot A is active by default; switching to Slot C (auto-seeded Breakdown) mutes Kick; Slot D brings Peak back.
+  await expect(page.locator('[data-eu-slot="a"]')).toHaveAttribute("aria-pressed", "true");
+  await page.locator('[data-eu-slot="c"]').click();
+  await expect(page.locator('[data-eu-slot="c"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).toHaveClass(/muted/);
+
+  await page.locator('[data-eu-slot="d"]').click();
+  await expect(page.locator('[data-eu-slot="d"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('.eu-row[data-eu-track="kick"]')).not.toHaveClass(/muted/);
+
+  // Copy forward from D -> A cleanly.
+  await page.locator("#eu-slot-copy").click();
+  await expect(page.locator('[data-eu-slot="a"]')).toHaveAttribute("aria-pressed", "true");
+
+  // Select Clap drum track and verify Mini-Waveform canvas + REV + Attack + Dual-Layer sliders work.
+  await page.locator('.eu-row[data-eu-track="clap"] .eu-track-btn').click();
+  await expect(page.locator("#eu-wave-canvas")).toBeVisible();
+  await page.locator("#eu-drum-rev").click();
+  await expect(page.locator("#eu-drum-rev")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#eu-wave-tag")).toContainText("REV");
+
+  await page.locator("#eu-k-atk").fill("0.88");
+  await page.locator("#eu-k-atk").dispatchEvent("input");
+  await page.locator("#eu-k-layer").fill("0.65");
+  await page.locator("#eu-k-layer").dispatchEvent("input");
+  await expect(page.locator("#eu-wave-tag")).toContainText("+LAYER 65%");
+
+  // While playing, first click on Slot B arms it for next bar; second click performs an instant cut.
+  await play(page);
+  await expect.poll(() => peakDb(page), { timeout: 10_000 }).toBeGreaterThan(-35);
+  await page.locator('[data-eu-slot="b"]').click();
+  await expect(page.locator('[data-eu-slot="b"]')).toHaveAttribute("data-armed", "true");
+  await page.locator('[data-eu-slot="b"]').click();
+  await expect(page.locator('[data-eu-slot="b"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('[data-eu-slot="b"]')).toHaveAttribute("data-armed", "false");
 
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   expect(errors).toEqual([]);

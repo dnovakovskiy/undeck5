@@ -10,7 +10,9 @@ import { getScale, type ScaleId } from "./euclid";
 import { loadString, saveString } from "./storage";
 
 export type MidiControllerPresetId = "oxygen-pro-mini" | "oxygen-pro-daw" | "generic-gm" | "custom";
-export type MidiPadRole = "dj_live" | "drums" | "mutes";
+export type MidiPadRole = "dj_live" | "euclid_scenes" | "drums" | "mutes";
+export type MidiKeysMode = "play" | "transpose" | "off";
+export type MidiPadLedState = "off" | "dim" | "active" | "armed" | "accent" | "muted";
 
 export type MidiLearnTarget =
   | { kind: "pad"; idx: number }
@@ -22,7 +24,11 @@ export interface MidiControllerMapping {
   presetId: MidiControllerPresetId;
   padRole: MidiPadRole;
   keysEnabled: boolean;
+  /** What the 32 mini-keys do: live play Euclid synth, live transpose the whole groove, or off. */
+  keysMode?: MidiKeysMode;
   keysScaleLock: boolean;
+  /** Send pad status/color feedback over MIDI Out to connected hardware RGB pads. */
+  ledFeedback?: boolean;
   /** "auto": Ch 10 is always pads, plus notes in padNotes (<48) on any ch; or specific 0..15 / "any". */
   padChannel: "auto" | "any" | number;
   /** 16 pad note numbers (Bank A: 0..7, Bank B: 8..15). */
@@ -66,6 +72,7 @@ export interface MidiControllerCallbacks {
   onModWheel(value01: number): string;
   onPitchBend(norm: number): string;
   onKeyNote(midiNote: number, velocity: number): string;
+  onKeyTranspose?(semitones: number, midiNote: number): string;
   onTransport(cmd: "play" | "stop" | "toggle" | "rec" | "mutate"): string;
   onActivity(ev: MidiActivityEvent): void;
   onPortsChange(ports: MidiControllerPort[], activeNames: string[]): void;
@@ -83,8 +90,17 @@ interface WebMidiInputLike {
   onmidimessage?: ((e: { data: Uint8Array | null; timeStamp: number }) => void) | null;
 }
 
+interface WebMidiOutputLike {
+  id: string;
+  name?: string | null;
+  manufacturer?: string | null;
+  state?: string;
+  send?(data: number[] | Uint8Array): void;
+}
+
 interface WebMidiAccessLike {
   inputs: { forEach(cb: (input: WebMidiInputLike) => void): void };
+  outputs?: { forEach(cb: (output: WebMidiOutputLike) => void): void };
   addEventListener?(type: "statechange", fn: () => void): void;
   onstatechange?: (() => void) | null;
 }
@@ -206,6 +222,7 @@ export function loadSavedMidiMapping(): MidiControllerMapping {
 export class MidiControllerEngine {
   private access: WebMidiAccessLike | null = null;
   private attached = new Map<string, { input: WebMidiInputLike; fn: (e: { data: Uint8Array | null; timeStamp: number }) => void }>();
+  private outputs: WebMidiOutputLike[] = [];
   private selectedPortId: "all" | string = "all";
   private mapping: MidiControllerMapping;
   private learnTarget: MidiLearnTarget | null = null;
@@ -220,6 +237,15 @@ export class MidiControllerEngine {
 
   get currentMapping(): MidiControllerMapping {
     return this.mapping;
+  }
+
+  get effectiveKeysMode(): MidiKeysMode {
+    if (this.mapping.keysMode) return this.mapping.keysMode;
+    return this.mapping.keysEnabled ? "play" : "off";
+  }
+
+  get outputCount(): number {
+    return this.outputs.length;
   }
 
   get currentPortId(): "all" | string {
@@ -242,19 +268,32 @@ export class MidiControllerEngine {
   setPreset(id: Exclude<MidiControllerPresetId, "custom">): void {
     const keepRole = this.mapping.padRole;
     const keepKeys = this.mapping.keysEnabled;
+    const keepMode = this.effectiveKeysMode;
     const keepLock = this.mapping.keysScaleLock;
+    const keepLed = this.mapping.ledFeedback !== false;
     this.mapping = {
       ...presetMapping(id),
       padRole: keepRole,
       keysEnabled: keepKeys,
+      keysMode: keepMode,
       keysScaleLock: keepLock,
+      ledFeedback: keepLed,
     };
     this.cancelLearn();
     this.persist();
   }
 
-  updateOptions(patch: Partial<Pick<MidiControllerMapping, "padRole" | "keysEnabled" | "keysScaleLock" | "padChannel" | "relativeKnobs" | "mackieTransport">>): void {
-    this.mapping = { ...this.mapping, ...patch };
+  updateOptions(
+    patch: Partial<
+      Pick<
+        MidiControllerMapping,
+        "padRole" | "keysEnabled" | "keysMode" | "keysScaleLock" | "ledFeedback" | "padChannel" | "relativeKnobs" | "mackieTransport"
+      >
+    >,
+  ): void {
+    const next = { ...this.mapping, ...patch };
+    if (patch.keysMode) next.keysEnabled = patch.keysMode !== "off";
+    this.mapping = next;
     this.persist();
   }
 
@@ -354,8 +393,43 @@ export class MidiControllerEngine {
       }
     }
 
+    // Refresh MIDI Out ports (for RGB pad LED feedback on Oxygen Pro Mini / pad controllers)
+    const foundOuts: WebMidiOutputLike[] = [];
+    this.access.outputs?.forEach((out) => {
+      if (out.state === "disconnected" || typeof out.send !== "function") return;
+      foundOuts.push(out);
+    });
+    const oxyOuts = foundOuts.filter((o) => /oxygen|m-audio/i.test(`${o.manufacturer ?? ""} ${o.name ?? ""}`));
+    this.outputs = oxyOuts.length > 0 ? oxyOuts : foundOuts;
+
     this.cb.onPortsChange(ports, activeNames);
     return ports;
+  }
+
+  /** Sends RGB / velocity LED feedback over MIDI Out to connected hardware pads (best-effort). */
+  sendPadLeds(states: readonly MidiPadLedState[]): void {
+    if (this.mapping.ledFeedback === false || !this.outputs.length) return;
+    const velFor: Readonly<Record<MidiPadLedState, number>> = {
+      off: 0,
+      dim: 16,
+      muted: 5,
+      active: 21,
+      armed: 13,
+      accent: 45,
+    };
+    const count = Math.min(states.length, this.mapping.padNotes.length);
+    for (const out of this.outputs) {
+      for (let i = 0; i < count; i++) {
+        const note = this.mapping.padNotes[i];
+        const vel = velFor[states[i] ?? "off"];
+        if (note === undefined) continue;
+        try {
+          out.send?.([0x99, note & 0x7f, vel & 0x7f]);
+        } catch {
+          /* ignore unsupported output port errors */
+        }
+      }
+    }
   }
 
   /** Inject raw MIDI bytes (used by tests and virtual hardware controls). */
@@ -502,8 +576,17 @@ export class MidiControllerEngine {
         return;
       }
 
-      if (this.mapping.keysEnabled) {
+      const kMode = this.effectiveKeysMode;
+      if (kMode === "play") {
         const mappedLabel = this.cb.onKeyNote(d1, vel);
+        this.cb.onActivity({ rawLabel: raw, mappedLabel, kind: "key", index: d1, value: vel });
+        return;
+      }
+      if (kMode === "transpose" && this.cb.onKeyTranspose) {
+        // Transpose relative to C3 (60), clamped to -12..+12 semitones
+        const rawDelta = d1 - 60;
+        const semi = Math.max(-12, Math.min(12, rawDelta));
+        const mappedLabel = this.cb.onKeyTranspose(semi, d1);
         this.cb.onActivity({ rawLabel: raw, mappedLabel, kind: "key", index: d1, value: vel });
         return;
       }

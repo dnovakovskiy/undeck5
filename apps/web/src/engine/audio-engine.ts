@@ -688,13 +688,40 @@ export class AudioEngine {
       const scale = 1 / chs;
       for (let i = 0; i < len; i++) mono[i] = (mono[i] ?? 0) + (ch[i] ?? 0) * scale;
     }
-    return mono;
+    // Strip leading codec priming silence (e.g. ~25ms MP3 encoder delay) and trailing dead silence
+    // so every drum hit fires sample-accurately on frame 0.
+    let pk = 0;
+    for (let i = 0; i < len; i++) {
+      const a = Math.abs(mono[i] ?? 0);
+      if (a > pk) pk = a;
+    }
+    if (pk < 1e-5) return mono;
+    let start = 0;
+    const onsetThresh = pk * 0.004;
+    while (start < len && Math.abs(mono[start] ?? 0) < onsetThresh) start++;
+    start = Math.max(0, start - 6); // preserve 6 samples (~0.13ms) zero-crossing pre-roll
+    let end = len - 1;
+    const minEnd = Math.min(len - 1, start + Math.round(decoded.sampleRate * 0.02));
+    const tailThresh = pk * 0.0008;
+    while (end > minEnd && Math.abs(mono[end] ?? 0) < tailThresh) end--;
+    end = Math.min(len, end + 32);
+    if (start === 0 && end >= len) return mono;
+    const trimmed = mono.slice(start, end);
+    if (start > 0) {
+      const ramp = Math.min(6, trimmed.length);
+      for (let i = 0; i < ramp; i++) trimmed[i] = (trimmed[i] ?? 0) * (i / ramp);
+    }
+    return trimmed;
   }
 
   setVoiceSample(voiceIdx: number, pcm: Float32Array, name: string): void {
     if (voiceIdx < 0 || voiceIdx >= 10) return;
     this.voiceSamples[voiceIdx] = { pcm, name };
     this.send({ type: "set-voice-sample", voiceIdx, pcm, name });
+  }
+
+  getVoiceSample(voiceIdx: number): { pcm: Float32Array; name: string } | null {
+    return this.voiceSamples[voiceIdx] ?? null;
   }
 
   clearVoiceSample(voiceIdx: number): void {

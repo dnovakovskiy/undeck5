@@ -56,6 +56,7 @@ import {
   formatMidiNote,
   MidiControllerEngine,
   quantizeMidiToScale,
+  type MidiPadLedState,
 } from "./midi-controller";
 import { MidiControllerPanel, type MidiPanelContextInfo } from "./ui/midi-controller-panel";
 import {
@@ -905,7 +906,7 @@ async function fetchCc0KitBuffers(kitId: Cc0KitId): Promise<Array<Float32Array |
   await Promise.all(
     VOICES.map(async (v, idx) => {
       try {
-        const res = await fetch(`kits/${kitId}/${v.id}.mp3`);
+        const res = await fetch(`kits/${kitId}/${v.id}.wav`);
         if (!res.ok) return;
         const buf = await res.arrayBuffer();
         out[idx] = await audio.decodeSampleBytes(buf);
@@ -933,6 +934,7 @@ async function applyCc0Kit(kitId: Cc0KitId, silent = false): Promise<void> {
     renderVoicePanel();
     pushEnginePattern();
     renderMasterMixer();
+    if (!$("euclid-panel").hidden) euclid.render();
     if (!silent) say("Switched drum bus to Pure Synth (Rust DSP).");
     return;
   }
@@ -962,6 +964,7 @@ async function applyCc0Kit(kitId: Cc0KitId, silent = false): Promise<void> {
   renderVoicePanel();
   pushEnginePattern();
   renderMasterMixer();
+  if (!$("euclid-panel").hidden) euclid.render();
   if (!silent && loaded > 0 && meta) {
     say(`Loaded ${meta.name} (${loaded}/10 CC0 club drum samples).`);
   }
@@ -1016,6 +1019,7 @@ const euclid = new EuclidPanelController($("euclid-panel"), savedEuclidInit ?? d
       markSessionDirty();
     }
     pushEuclidToEngine();
+    if (!booting) syncMidiPadLeds();
   },
   onPresetBpm: (bpm, presetId) => {
     if (!clock.following) setBpm(bpm, "euclid-preset");
@@ -1044,6 +1048,8 @@ const euclid = new EuclidPanelController($("euclid-panel"), savedEuclidInit ?? d
     void audio.auditionEuclid(payload).catch(() => {});
   },
   onSay: (msg) => say(msg),
+  isPlaying: () => audio.playing,
+  getVoiceSample: (voiceIdx) => audio.getVoiceSample(voiceIdx),
 });
 
 $("eu-export-midi").addEventListener("click", () => euclid.exportMidi(spec.bpm));
@@ -1288,7 +1294,26 @@ function getMidiContextInfo(): MidiPanelContextInfo {
   const rmxSt = rmx.current;
 
   let padLabels: string[];
-  if (role === "drums") {
+  if (role === "euclid_scenes") {
+    padLabels = [
+      "Slot A · Main",
+      "Slot B · Intro",
+      "Slot C · Break",
+      "Slot D · Peak",
+      "Drop Kick",
+      "Mutate",
+      "Swap Bass",
+      "Full Drop",
+      "Mute Kick",
+      "Mute Clap",
+      "Mute Hat",
+      "Mute Perc",
+      "Mute Bass",
+      "Mute Arp",
+      "Mute Dub",
+      "Copy Slot →",
+    ];
+  } else if (role === "drums") {
     padLabels = [
       ...MIDI_DRUM_LABELS_8,
       "Mid Tom",
@@ -1430,6 +1455,35 @@ const midiCtrl = new MidiControllerEngine({
       void audio.triggerVoice(v, velocity).catch(() => {});
       return lbl;
     };
+
+    if (role === "euclid_scenes") {
+      if (padIdx < 4) {
+        const slot = (["a", "b", "c", "d"] as const)[padIdx]!;
+        const out = euclid.selectSlot(slot);
+        syncMidiPadLeds();
+        return out;
+      }
+      if (padIdx === 4) {
+        const out = evolveExternalGroove("drop_kick");
+        syncMidiPadLeds();
+        return out;
+      }
+      if (padIdx === 5) return evolveExternalGroove("mutate");
+      if (padIdx === 6) return evolveExternalGroove("swap_bass");
+      if (padIdx === 7) {
+        const out = evolveExternalGroove("full_drop");
+        syncMidiPadLeds();
+        return out;
+      }
+      if (padIdx >= 8 && padIdx < 15) {
+        const out = euclid.toggleMute(padIdx - 8);
+        syncMidiPadLeds();
+        return out;
+      }
+      const out = euclid.copySlotForward();
+      syncMidiPadLeds();
+      return out;
+    }
 
     if (role === "drums") {
       if (padIdx < 8) return fireDrum(MIDI_DRUM_VOICES_8[padIdx]!, MIDI_DRUM_LABELS_8[padIdx]!);
@@ -1722,6 +1776,17 @@ const midiCtrl = new MidiControllerEngine({
     return `${target.name} ${formatMidiNote(playMidi)}`;
   },
 
+  onKeyTranspose(semitones, midiNote) {
+    const st = JSON.parse(JSON.stringify(euclid.getState())) as EuclidState;
+    st.transpose = Math.max(-12, Math.min(12, Math.round(semitones)));
+    euclid.setState(st, false);
+    pushEuclidToEngine();
+    markSessionDirty();
+    const label = `Transpose ${st.transpose > 0 ? "+" : ""}${st.transpose} st (${formatMidiNote(midiNote)})`;
+    say(label);
+    return label;
+  },
+
   onTransport(cmd) {
     if (cmd === "play") {
       if (!audio.playing) void togglePlay();
@@ -1751,16 +1816,55 @@ const midiCtrl = new MidiControllerEngine({
 
   onPortsChange(ports, activeNames) {
     midiCtrlPanel.onPortsChange(ports, activeNames);
+    syncMidiPadLeds();
   },
 
   onMappingChange(mapping) {
     midiCtrlPanel.onMappingChange(mapping);
+    syncMidiPadLeds();
   },
 
   onLearnChange(target, rem) {
     midiCtrlPanel.onLearnChange(target, rem);
   },
 });
+
+function syncMidiPadLeds(): void {
+  const euSt = euclid.getState();
+  const role = midiCtrl.currentMapping.padRole;
+  const activeSlot = euSt.activeSlot ?? "a";
+  const leds: MidiPadLedState[] = new Array(16).fill("dim");
+  if (role === "euclid_scenes") {
+    const slots = ["a", "b", "c", "d"] as const;
+    for (let i = 0; i < 4; i++) {
+      leds[i] = slots[i] === activeSlot ? "active" : "dim";
+    }
+    leds[4] = euSt.tracks[0]?.mute ? "muted" : "accent";
+    leds[5] = "accent";
+    leds[6] = "accent";
+    leds[7] = "active";
+    for (let i = 0; i < 7; i++) {
+      leds[8 + i] = euSt.tracks[i]?.mute ? "muted" : "active";
+    }
+    leds[15] = "accent";
+  } else if (role === "mutes") {
+    for (let i = 0; i < 7; i++) {
+      leds[i] = euSt.tracks[i]?.mute ? "muted" : "active";
+    }
+    leds[7] = "accent";
+  } else {
+    for (let i = 0; i < 4; i++) leds[i] = "active";
+    leds[4] = euSt.tracks[0]?.mute ? "muted" : "accent";
+    leds[5] = "accent";
+    leds[6] = "accent";
+    leds[7] = "active";
+    for (let i = 0; i < 7; i++) {
+      leds[8 + i] = euSt.tracks[i]?.mute ? "muted" : "active";
+    }
+    leds[15] = euSt.keyLockKick ? "active" : "dim";
+  }
+  midiCtrl.sendPadLeds(leds);
+}
 
 const midiCtrlPanel = new MidiControllerPanel($("midi-controller-drawer"), midiCtrl, {
   getContextInfo: getMidiContextInfo,

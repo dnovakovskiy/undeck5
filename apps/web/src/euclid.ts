@@ -136,6 +136,12 @@ export interface EuclidSynthParams {
   space: number; // 0..1 (stereo chorus + dark club reverb)
   tune: number; // -12..+12 semitones (drums & fine pitch)
   slide: boolean;
+  /** Play drum sample or envelope in reverse (REV). */
+  reverse?: boolean;
+  /** Drum transient shaper (0 = soft, 0.5 = neutral, 1 = snappy punch). */
+  attack?: number;
+  /** Dual-layer blend (0 = single source, 1 = full CC0/WAV + Synth body/click blend). */
+  layerMix?: number;
 }
 
 export const EUCLID_BASS_PATCHES: readonly EuclidPatchDef[] = [
@@ -274,6 +280,15 @@ export interface EuclidTrack {
   synth: EuclidSynthParams;
 }
 
+export type EuclidSlotId = "a" | "b" | "c" | "d";
+export const EUCLID_SLOTS: readonly EuclidSlotId[] = ["a", "b", "c", "d"];
+
+export interface EuclidSlotSnapshot {
+  tracks: EuclidTrack[];
+  transpose: number;
+  shuffleId: EuclidShuffleId;
+}
+
 export interface EuclidState {
   presetId: string;
   key: number; // 0..11 (C..B)
@@ -282,7 +297,106 @@ export interface EuclidState {
   shuffleId: EuclidShuffleId;
   /** Auto-tunes Kick & Tom voices harmonically to the active musical Key. */
   keyLockKick?: boolean;
+  /** Active live performance slot (A / B / C / D). */
+  activeSlot?: EuclidSlotId;
+  /** 4 live performance snapshots (A Main, B Minimal Intro, C Breakdown, D Peak). */
+  slots?: Partial<Record<EuclidSlotId, EuclidSlotSnapshot>>;
   tracks: EuclidTrack[];
+}
+
+export function cloneEuclidTracks(tracks: readonly EuclidTrack[]): EuclidTrack[] {
+  return JSON.parse(JSON.stringify(tracks)) as EuclidTrack[];
+}
+
+function makeSlotSnapshot(state: EuclidState, tracks: readonly EuclidTrack[]): EuclidSlotSnapshot {
+  return {
+    tracks: cloneEuclidTracks(tracks),
+    transpose: state.transpose,
+    shuffleId: state.shuffleId,
+  };
+}
+
+/** Ensures slots A/B/C/D exist, auto-seeding musical Intro (B), Breakdown (C), and Peak (D) scenes from A. */
+export function ensureEuclidSlots(state: EuclidState): void {
+  const active: EuclidSlotId = state.activeSlot ?? "a";
+  state.activeSlot = active;
+  if (!state.slots) state.slots = {};
+  if (!state.slots[active]) {
+    state.slots[active] = makeSlotSnapshot(state, state.tracks);
+  }
+  const baseTracks = state.slots.a?.tracks ?? state.tracks;
+
+  if (!state.slots.a) {
+    state.slots.a = makeSlotSnapshot(state, baseTracks);
+  }
+  if (!state.slots.b) {
+    // B: Minimal / Intro mix-in (kick + hats + warm filtered bass)
+    const bTracks = cloneEuclidTracks(baseTracks);
+    for (const t of bTracks) {
+      if (t.id === "clap" || t.id === "arp" || t.id === "dub") t.mute = true;
+      if (t.id === "bass") {
+        t.mute = false;
+        t.synth.cutoff = Math.max(0.24, t.synth.cutoff - 0.14);
+      }
+    }
+    state.slots.b = makeSlotSnapshot(state, bTracks);
+  }
+  if (!state.slots.c) {
+    // C: Breakdown (no kick, wide airy arp & dub chord echo/space)
+    const cTracks = cloneEuclidTracks(baseTracks);
+    for (const t of cTracks) {
+      if (t.id === "kick") t.mute = true;
+      if (t.id === "arp" || t.id === "dub") {
+        t.mute = false;
+        t.synth.space = Math.min(0.92, (t.synth.space ?? 0.5) + 0.18);
+        t.synth.echo = Math.min(0.94, (t.synth.echo ?? 0.5) + 0.16);
+      }
+    }
+    state.slots.c = makeSlotSnapshot(state, cTracks);
+  }
+  if (!state.slots.d) {
+    // D: Peak / Drop (all tracks live, open filter, extra drive & denser hats/perc)
+    const dTracks = cloneEuclidTracks(baseTracks);
+    for (const t of dTracks) {
+      t.mute = false;
+      if (t.id === "hat" || t.id === "perc") {
+        t.pulses = Math.min(t.steps, t.pulses + 2);
+        t.overrides.fill(0);
+      }
+      if (t.kind === "bass" || t.kind === "arp") {
+        t.synth.cutoff = Math.min(0.92, t.synth.cutoff + 0.14);
+        t.synth.drive = Math.min(0.9, t.synth.drive + 0.12);
+      }
+    }
+    state.slots.d = makeSlotSnapshot(state, dTracks);
+  }
+}
+
+/** Saves current slot edits and switches Euclid to the target slot (A/B/C/D). */
+export function switchEuclidSlot(state: EuclidState, nextSlot: EuclidSlotId): void {
+  ensureEuclidSlots(state);
+  const cur: EuclidSlotId = state.activeSlot ?? "a";
+  state.slots![cur] = makeSlotSnapshot(state, state.tracks);
+  const target = state.slots![nextSlot];
+  if (target) {
+    state.tracks = cloneEuclidTracks(target.tracks);
+    state.transpose = target.transpose;
+    state.shuffleId = target.shuffleId;
+  }
+  state.activeSlot = nextSlot;
+}
+
+/** Copies the active slot forward (A->B->C->D->A) and switches to the destination slot. */
+export function copyEuclidSlotForward(state: EuclidState): EuclidSlotId {
+  ensureEuclidSlots(state);
+  const cur: EuclidSlotId = state.activeSlot ?? "a";
+  const next: EuclidSlotId = cur === "a" ? "b" : cur === "b" ? "c" : cur === "c" ? "d" : "a";
+  const snap = makeSlotSnapshot(state, state.tracks);
+  state.slots![cur] = snap;
+  state.slots![next] = makeSlotSnapshot(state, state.tracks);
+  state.tracks = cloneEuclidTracks(snap.tracks);
+  state.activeSlot = next;
+  return next;
 }
 
 export type Cc0KitId = "amsterdam-house" | "berlin-warehouse" | "uk-break" | "synth";
@@ -618,27 +732,27 @@ export const EUCLID_PRESETS: readonly EuclidPreset[] = [
         mkTrack({ id: "clap", name: "Clap", kind: "drum", drumVoiceIdx: 6, steps: 16, pulses: 2, rotate: 4, level: 0.82, synth: { patch: "clap_9x9", echo: 0.22 } }),
         mkTrack({
           id: "hat",
-          name: "Closed hat",
+          name: "Open Hat",
           kind: "drum",
           drumVoiceIdx: 8,
           steps: 16,
           pulses: 4,
           rotate: 2,
           vel: [0.7, 0.7, 0.92, 0.7, 0.7, 0.7, 0.95, 0.7, 0.7, 0.7, 0.9, 0.7, 0.7, 0.7, 0.96, 0.7],
-          level: 0.68,
-          synth: { patch: "hat_open", decay: 0.46 },
+          level: 0.72,
+          synth: { patch: "hat_open", decay: 0.56 },
         }),
         mkTrack({
           id: "perc",
-          name: "Rim / Perc",
+          name: "16th Shaker",
           kind: "drum",
           drumVoiceIdx: 5,
           steps: 16,
           pulses: 7,
           rotate: 1,
           vel: [0.55, 0.85, 0.6, 0.8, 0.55, 0.88, 0.62, 0.82, 0.55, 0.86, 0.6, 0.84, 0.55, 0.82, 0.65, 0.9],
-          level: 0.62,
-          synth: { patch: "shaker", echo: 0.26 },
+          level: 0.68,
+          synth: { patch: "shaker", echo: 0.22 },
         }),
         mkTrack({
           id: "bass",

@@ -275,6 +275,7 @@ export class EngineHost {
         vel: 0,
         delayFrames: 0,
         maxFrames: 0,
+        fadeFrames: 360,
         ageFrames: 0,
       });
     }
@@ -421,6 +422,9 @@ export class EngineHost {
         wavPos: 0,
         wavRate: 1,
         useWav: false,
+        reverse: false,
+        attack: 0.5,
+        layerMix: 0,
       });
     }
     this.euEchoLen = Math.max(8192, Math.ceil(sampleRate * 2.0));
@@ -464,6 +468,16 @@ export class EngineHost {
     return (s >>> 0) / 2147483648 - 1;
   }
 
+  /** Musical playback rate for real drum samples given a TR synth tune knob (0..1). */
+  samplePitchRate(voiceIdx, tune) {
+    const t = clamp(typeof tune === "number" ? tune : 0.5, 0, 1) - 0.5;
+    // Kicks & toms: +/-4 st; Snare: +/-3 st; Hats/Clap/Rim/Cowbell: +/-2 st
+    // Prevents TR analog oscillator presets (tune=0.1..0.9) from warping real samples by +/-1 octave.
+    const semisSpan =
+      voiceIdx === 0 || (voiceIdx >= 2 && voiceIdx <= 4) ? 8 : voiceIdx === 1 ? 6 : 4;
+    return Math.pow(2, (t * semisSpan) / 12);
+  }
+
   spawnSampleHit(voiceIdx, rate, vel, decay, delayFrames) {
     const bank = this.customSamples[voiceIdx];
     if (!bank || !bank.pcm || !bank.pcm.length || vel <= 0.001) return;
@@ -472,7 +486,7 @@ export class EngineHost {
       for (let k = 0; k < this.samplePool.length; k++) {
         const s = this.samplePool[k];
         if (s.active && s.voiceIdx === 8) {
-          s.maxFrames = Math.min(s.maxFrames || s.ageFrames + 400, s.ageFrames + 260);
+          s.maxFrames = Math.min(s.maxFrames || s.ageFrames + 420, s.ageFrames + 360);
         }
       }
     }
@@ -489,15 +503,24 @@ export class EngineHost {
         pick = s;
       }
     }
+    const clampedRate = clamp(rate, 0.25, 4.0);
     pick.active = true;
     pick.voiceIdx = voiceIdx;
     pick.pos = 0;
-    pick.rate = clamp(rate, 0.25, 4.0);
+    pick.rate = clampedRate;
     pick.vel = clamp(vel, 0, 1.35);
     pick.delayFrames = Math.max(0, delayFrames | 0);
     pick.ageFrames = 0;
-    const len = bank.pcm.length;
-    pick.maxFrames = decay >= 0.95 ? len : Math.max(900, Math.round(len * (0.12 + decay * 0.92)));
+    const natFrames = Math.max(64, Math.ceil(bank.pcm.length / clampedRate));
+    // Play full natural sample body for decay >= 0.52; smoothly tighten below 0.52 without clipping transients
+    if (decay >= 0.52) {
+      pick.maxFrames = natFrames;
+      pick.fadeFrames = Math.min(180, Math.floor(natFrames * 0.1));
+    } else {
+      const frac = 0.38 + (clamp(decay, 0, 0.52) / 0.52) * 0.62;
+      pick.maxFrames = Math.min(natFrames, Math.max(Math.min(natFrames, 1800), Math.round(natFrames * frac)));
+      pick.fadeFrames = Math.min(1400, Math.max(360, Math.round(pick.maxFrames * 0.28)));
+    }
   }
 
   sampleWavVoices() {
@@ -524,7 +547,11 @@ export class EngineHost {
       const raw = pcm[idx] + (pcm[idx + 1] - pcm[idx]) * frac;
       let env = 1;
       const rem = s.maxFrames - s.ageFrames;
-      if (rem < 360) env = Math.max(0, rem / 360);
+      const fadeLen = s.fadeFrames || 360;
+      if (rem < fadeLen) {
+        const t = Math.max(0, rem / fadeLen);
+        env = t * t; // smooth quadratic release fade (zero clicks)
+      }
       sum += raw * s.vel * env;
       s.pos += s.rate;
       s.ageFrames++;
@@ -705,13 +732,26 @@ export class EngineHost {
             : 0;
       slot.lp = 0;
       slot.bp = 0;
-      slot.wavPos = 0;
       slot.wavRate = pitchRate;
-      if (bank && bank.pcm && bank.pcm.length) {
+      slot.reverse = Boolean(synth && synth.reverse);
+      slot.attack = synth && Number.isFinite(+synth.attack) ? clamp(+synth.attack, 0, 1) : 0.5;
+      slot.layerMix = synth && Number.isFinite(+synth.layerMix) ? clamp(+synth.layerMix, 0, 1) : 0;
+      // Keep dedicated Euclid synth percussion patches (shaker, FM zap, wood perc) on their synth model
+      const isSynthOnlyPatch =
+        slot.patch === "shaker" || slot.patch === "perc_fm" || slot.patch === "perc_wood";
+      if (!isSynthOnlyPatch && bank && bank.pcm && bank.pcm.length) {
         slot.useWav = true;
-        slot.dur = Math.min(bank.pcm.length, Math.round(sr * (0.14 + dec * 1.25)));
+        const natFrames = Math.max(64, Math.ceil(bank.pcm.length / Math.max(0.25, slot.wavRate)));
+        slot.dur =
+          dec >= 0.45
+            ? natFrames
+            : Math.min(natFrames, Math.max(Math.min(natFrames, 1600), Math.round(natFrames * (0.35 + (dec / 0.45) * 0.65))));
+        slot.wavPos = slot.reverse
+          ? Math.min(bank.pcm.length - 2, Math.max(1, Math.floor((slot.dur - 1) * slot.wavRate)))
+          : 0;
       } else {
         slot.useWav = false;
+        slot.wavPos = 0;
         let baseDur = 0.22;
         if (slot.patch === "kick_9x9") baseDur = 0.16 + dec * 0.44;
         else if (slot.patch === "kick_sub") baseDur = 0.28 + dec * 0.68;
@@ -883,7 +923,7 @@ export class EngineHost {
     this.euSidechainEnv *= Math.exp(-1 / (0.115 * sr));
     const scDuck = 1 - this.busPump * 0.72 * this.euSidechainEnv;
 
-    // 1. Euclid Drum Pool (loaded NI/WAV sample or 13 studio club drum models)
+    // 1. Euclid Drum Pool (loaded CC0/NI sample + Dual-Layer synth + REV + Attack Transient Shaper)
     for (let k = 0; k < this.euDrumPool.length; k++) {
       const v = this.euDrumPool[k];
       if (!v.active) continue;
@@ -891,46 +931,62 @@ export class EngineHost {
         v.active = false;
         continue;
       }
-      let s = 0;
       const u = v.age / v.dur;
+      const uSynth = v.reverse ? Math.max(0, 1 - u) : u;
+      let wavSig = 0;
+      let hasWavSample = false;
       if (v.useWav) {
         const bank = this.customSamples[v.voiceIdx];
-        if (!bank || !bank.pcm) {
+        if (bank && bank.pcm && bank.pcm.length > 2) {
+          const i0 = v.wavPos | 0;
+          if (i0 >= 0 && i0 < bank.pcm.length - 1) {
+            const frac = v.wavPos - i0;
+            const fadeIn = u < 0.03 ? u / 0.03 : 1;
+            const tailFrac = Math.min(0.18, 1200 / Math.max(1, v.dur));
+            const fadeOut = u > 1 - tailFrac ? Math.pow((1 - u) / tailFrac, 1.5) : 1;
+            const envEdge = v.reverse ? fadeIn * fadeOut : fadeOut;
+            const raw = (bank.pcm[i0] * (1 - frac) + bank.pcm[i0 + 1] * frac) * envEdge;
+            // Transparent studio headroom up to drive 0.38; smooth analog saturation above 0.38
+            const isTop = v.voiceIdx >= 5 && v.voiceIdx <= 9;
+            const drvExcess = Math.max(0, v.drive - 0.38);
+            const driven =
+              drvExcess > 0.01 ? softClip(raw * (1 + drvExcess * (isTop ? 0.55 : 1.05))) : raw;
+            wavSig = driven * v.vel * 0.94;
+            hasWavSample = true;
+            v.wavPos += v.reverse ? -v.wavRate : v.wavRate;
+          } else if (v.layerMix <= 0.01) {
+            v.active = false;
+            continue;
+          }
+        } else if (v.layerMix <= 0.01) {
           v.active = false;
           continue;
         }
-        const i0 = v.wavPos | 0;
-        if (i0 >= bank.pcm.length - 1) {
-          v.active = false;
-          continue;
-        }
-        const frac = v.wavPos - i0;
-        const fadeOut = u > 0.85 ? (1 - u) / 0.15 : 1;
-        const raw = (bank.pcm[i0] * (1 - frac) + bank.pcm[i0 + 1] * frac) * fadeOut;
-        s = softClip(raw * (1 + v.drive * 0.9)) * v.vel * 0.92;
-        v.wavPos += v.wavRate;
-      } else {
+      }
+
+      let synthSig = 0;
+      if (!hasWavSample || v.layerMix > 0.01) {
         const p = v.patch;
         const pr = v.pitchRate;
         if (p === "kick_9x9" || p === "kick_sub" || p === "kick_hard") {
           const fBase = (p === "kick_sub" ? 39 : p === "kick_hard" ? 45 : 48) * pr;
           const fSweep = (p === "kick_sub" ? 95 : p === "kick_hard" ? 210 : 175) * pr;
           const sweepK = p === "kick_sub" ? 13 : p === "kick_hard" ? 22 : 19;
-          const f = fBase + fSweep * Math.exp(-u * sweepK);
+          const f = fBase + fSweep * Math.exp(-uSynth * sweepK);
           v.phase1 += (TWO_PI * f) / sr;
-          const click = u < 0.018 ? (1 - u / 0.018) * this.nextNoise() * (p === "kick_sub" ? 0.12 : 0.34) : 0;
-          const env = Math.pow(1 - u, p === "kick_sub" ? 1.55 : 2.05);
+          const click = uSynth < 0.018 ? (1 - uSynth / 0.018) * this.nextNoise() * (p === "kick_sub" ? 0.12 : 0.34) : 0;
+          const env = Math.pow(1 - uSynth, p === "kick_sub" ? 1.55 : 2.05);
           const drv = (p === "kick_hard" ? 2.2 : 1.25) + v.drive * (p === "kick_hard" ? 2.6 : 1.2);
           let body = Math.sin(v.phase1) * env + click;
           if (p === "kick_hard") {
             // Subtle warehouse rumble harmonic
-            const rumble = (this.nextNoise() * 0.35 + Math.sin(v.phase1 * 0.5) * 0.5) * Math.exp(-u * 4.5);
+            const rumble = (this.nextNoise() * 0.35 + Math.sin(v.phase1 * 0.5) * 0.5) * Math.exp(-uSynth * 4.5);
             v.lp += 0.04 * (rumble - v.lp);
             body += v.lp * 0.55;
           }
-          s = softClip(body * drv) * v.vel * 0.82;
+          synthSig = softClip(body * drv) * v.vel * 0.82;
         } else if (p === "clap_9x9") {
-          const tMs = (v.age * 1000) / sr;
+          const tMs = (uSynth * v.dur * 1000) / sr;
           const n = this.nextNoise();
           v.lp += 0.22 * (n - v.lp);
           const hp = n - v.lp;
@@ -939,16 +995,16 @@ export class EngineHost {
           if (tMs < 9) burst = Math.exp(-tMs * 0.25);
           else if (tMs < 19) burst = Math.exp(-(tMs - 9) * 0.25);
           else if (tMs < 29) burst = Math.exp(-(tMs - 19) * 0.25);
-          const tail = tMs >= 22 ? Math.pow(1 - u, 2.3) * 0.85 : 0;
-          s = softClip(v.bp * (burst * 1.15 + tail) * (1.2 + v.drive)) * v.vel * 0.72;
+          const tail = tMs >= 22 ? Math.pow(1 - uSynth, 2.3) * 0.85 : 0;
+          synthSig = softClip(v.bp * (burst * 1.15 + tail) * (1.2 + v.drive)) * v.vel * 0.72;
         } else if (p === "snare_tight") {
           const n = this.nextNoise();
           v.lp += 0.28 * (n - v.lp);
-          const wire = (n - v.lp) * Math.pow(1 - u, 2.2) * 0.72;
-          v.phase1 += (TWO_PI * (185 + 95 * Math.exp(-u * 26)) * pr) / sr;
+          const wire = (n - v.lp) * Math.pow(1 - uSynth, 2.2) * 0.72;
+          v.phase1 += (TWO_PI * (185 + 95 * Math.exp(-uSynth * 26)) * pr) / sr;
           v.phase2 += (TWO_PI * 330 * pr) / sr;
-          const body = (Math.sin(v.phase1) * 0.65 + Math.sin(v.phase2) * 0.28) * Math.exp(-u * 14);
-          s = softClip((body + wire) * (1.1 + v.drive * 1.1)) * v.vel * 0.72;
+          const body = (Math.sin(v.phase1) * 0.65 + Math.sin(v.phase2) * 0.28) * Math.exp(-uSynth * 14);
+          synthSig = softClip((body + wire) * (1.1 + v.drive * 1.1)) * v.vel * 0.72;
         } else if (p === "hat_closed" || p === "hat_open") {
           const n = this.nextNoise();
           v.lp += 0.62 * (n - v.lp);
@@ -960,19 +1016,21 @@ export class EngineHost {
           const m2 = v.phase2 % TWO_PI < Math.PI ? 1 : -1;
           const m3 = v.phase3 % TWO_PI < Math.PI ? 1 : -1;
           const metal = (m1 * m2 + m3 * 0.7) * 0.24;
-          const env = Math.pow(1 - u, p === "hat_closed" ? 3.2 : 1.65);
-          s = softClip((hp * 0.7 + metal) * (1 + v.drive * 0.6)) * env * v.vel * 0.5;
+          const env = Math.pow(1 - uSynth, p === "hat_closed" ? 3.2 : 1.65);
+          synthSig = softClip((hp * 0.7 + metal) * (1 + v.drive * 0.6)) * env * v.vel * 0.5;
         } else if (p === "shaker") {
+          // Silky high-passed club 16th shaker (band-limited 5-14 kHz grain swell, zero harsh hiss)
           const n = this.nextNoise();
-          v.lp += 0.45 * (n - v.lp);
-          const hp = n - v.lp;
-          const env = Math.sin(Math.min(1, u * 4.5) * Math.PI * 0.5) * Math.pow(1 - u, 2.0);
-          s = hp * env * v.vel * 0.52;
+          v.lp += 0.58 * (n - v.lp);
+          const hp1 = n - v.lp;
+          v.bp += 0.36 * (hp1 - v.bp);
+          const env = Math.sin(Math.min(1, uSynth * 3.2) * Math.PI * 0.5) * Math.pow(1 - uSynth, 2.3);
+          synthSig = v.bp * env * v.vel * 0.38;
         } else if (p === "perc_tom") {
-          const f = (96 + 135 * Math.exp(-u * 10)) * pr;
+          const f = (96 + 135 * Math.exp(-uSynth * 10)) * pr;
           v.phase1 += (TWO_PI * f) / sr;
-          const env = Math.pow(1 - u, 1.9);
-          s = softClip(Math.sin(v.phase1) * (1.2 + v.drive * 1.2)) * env * v.vel * 0.68;
+          const env = Math.pow(1 - uSynth, 1.9);
+          synthSig = softClip(Math.sin(v.phase1) * (1.2 + v.drive * 1.2)) * env * v.vel * 0.68;
         } else if (p === "perc_cowbell") {
           v.phase1 += (TWO_PI * 540 * pr) / sr;
           v.phase2 += (TWO_PI * 800 * pr) / sr;
@@ -980,28 +1038,56 @@ export class EngineHost {
           v.lp += 0.22 * (sq - v.lp);
           const bp = v.lp - v.bp;
           v.bp += 0.08 * (v.lp - v.bp);
-          const env = Math.exp(-u * 6.5) * 0.6 + Math.pow(1 - u, 2.2) * 0.4;
-          s = softClip(bp * (1.5 + v.drive)) * env * v.vel * 0.64;
+          const env = Math.exp(-uSynth * 6.5) * 0.6 + Math.pow(1 - uSynth, 2.2) * 0.4;
+          synthSig = softClip(bp * (1.5 + v.drive)) * env * v.vel * 0.64;
         } else if (p === "perc_fm") {
           const f = 220 * pr;
           v.phase2 += (TWO_PI * f * 2.71) / sr;
-          const modIdx = (1.5 + v.drive * 4.5) * Math.exp(-u * 11);
-          v.phase1 += (TWO_PI * (f + 160 * Math.exp(-u * 18) * pr)) / sr;
-          const env = Math.pow(1 - u, 2.6);
-          s = softClip(Math.sin(v.phase1 + modIdx * Math.sin(v.phase2)) * 1.3) * env * v.vel * 0.62;
+          const modIdx = (1.5 + v.drive * 4.5) * Math.exp(-uSynth * 11);
+          v.phase1 += (TWO_PI * (f + 160 * Math.exp(-uSynth * 18) * pr)) / sr;
+          const env = Math.pow(1 - uSynth, 2.6);
+          synthSig = softClip(Math.sin(v.phase1 + modIdx * Math.sin(v.phase2)) * 1.3) * env * v.vel * 0.62;
         } else if (p === "perc_wood") {
-          const f = (620 + 180 * Math.exp(-u * 35)) * pr;
+          const f = (620 + 180 * Math.exp(-uSynth * 35)) * pr;
           v.phase1 += (TWO_PI * f) / sr;
           v.phase2 += (TWO_PI * f * 2.38) / sr;
-          s = (Math.sin(v.phase1) * 0.72 + Math.sin(v.phase2) * 0.28) * Math.pow(1 - u, 3.4) * v.vel * 0.64;
+          synthSig = (Math.sin(v.phase1) * 0.72 + Math.sin(v.phase2) * 0.28) * Math.pow(1 - uSynth, 3.4) * v.vel * 0.64;
         } else {
           // rim_dub
           v.phase1 += (TWO_PI * 440 * pr) / sr;
           v.phase2 += (TWO_PI * 1640 * pr) / sr;
-          const click = u < 0.06 ? this.nextNoise() * 0.35 : 0;
-          s = softClip((Math.sin(v.phase1) * 0.62 + Math.sin(v.phase2) * 0.38 + click) * (1.1 + v.drive * 0.9)) * Math.pow(1 - u, 3.0) * v.vel * 0.64;
+          const click = uSynth < 0.06 ? this.nextNoise() * 0.35 : 0;
+          synthSig = softClip((Math.sin(v.phase1) * 0.62 + Math.sin(v.phase2) * 0.38 + click) * (1.1 + v.drive * 0.9)) * Math.pow(1 - uSynth, 3.0) * v.vel * 0.64;
+        }
+        if (v.reverse && u > 0.92) {
+          synthSig *= (1 - u) / 0.08;
         }
       }
+
+      // Dual-Layer blend: CC0/NI sample + Synth body/transient (or pure synth + click/sub layer)
+      let s = 0;
+      if (hasWavSample && v.layerMix > 0.01) {
+        s = wavSig * (1 - v.layerMix * 0.45) + synthSig * (v.layerMix * 0.88);
+      } else if (hasWavSample) {
+        s = wavSig;
+      } else if (v.layerMix > 0.01) {
+        const subClick =
+          (uSynth < 0.024 ? this.nextNoise() * (1 - uSynth / 0.024) * 0.55 : 0) +
+          Math.sin(v.phase1 * 0.5) * Math.exp(-uSynth * 9.5) * 0.36;
+        s = synthSig + softClip(subClick * 1.45) * v.layerMix * v.vel * 0.52;
+      } else {
+        s = synthSig;
+      }
+
+      // Transient Attack Shaper (0 = soft ramp, 0.5 = neutral, 1 = crisp transient punch)
+      if (v.attack > 0.51) {
+        const punchBoost = 1 + (v.attack - 0.5) * 2.1 * Math.exp(-v.age / (0.014 * sr));
+        s = softClip(s * punchBoost);
+      } else if (v.attack < 0.49) {
+        const rampFrames = (0.5 - v.attack) * 0.085 * sr + 1;
+        s *= Math.min(1, v.age / rampFrames);
+      }
+
       sumL += s;
       sumR += s;
       if (v.echo > 0.02) {
@@ -1436,7 +1522,7 @@ export class EngineHost {
       const baseLvl = typeof v.level === "number" ? v.level : 0.85;
       const tune = typeof v.tune === "number" ? v.tune : 0.5;
       const decay = typeof v.decay === "number" ? v.decay : 0.85;
-      const rate = Math.pow(2, (tune - 0.5) * 2);
+      const rate = this.samplePitchRate(vIdx, tune);
       const isAcc = ch === "X" || ch === "F";
       const isFlam = ch === "f" || ch === "F";
       const vel = baseLvl * (isAcc ? accentBoost : 0.86);
@@ -1453,7 +1539,13 @@ export class EngineHost {
       const tune = vm && typeof vm.tune === "number" ? vm.tune : 0.5;
       const decay = vm && typeof vm.decay === "number" ? vm.decay : 0.85;
       const lvl = vm && typeof vm.level === "number" ? vm.level : 0.9;
-      this.spawnSampleHit(voiceIdx, Math.pow(2, (tune - 0.5) * 2 + pitch), velocity * lvl, decay, 0);
+      this.spawnSampleHit(
+        voiceIdx,
+        this.samplePitchRate(voiceIdx, tune) * Math.pow(2, pitch),
+        velocity * lvl,
+        decay,
+        0,
+      );
       return;
     }
     // Closed Hat (7) chokes ringing Open Hat (8) on X-Pad too
@@ -1745,7 +1837,7 @@ export class EngineHost {
           const tune = vm && typeof vm.tune === "number" ? vm.tune : 0.5;
           const decay = vm && typeof vm.decay === "number" ? vm.decay : 0.85;
           const lvl = vm && typeof vm.level === "number" ? vm.level : 0.9;
-          this.spawnSampleHit(vIdx, Math.pow(2, (tune - 0.5) * 2), vel * lvl, decay, 0);
+          this.spawnSampleHit(vIdx, this.samplePitchRate(vIdx, tune), vel * lvl, decay, 0);
         } else if (typeof api.p5_engine_trigger_voice === "function") {
           api.p5_engine_trigger_voice(e, vIdx, vel);
         } else {
@@ -2745,22 +2837,22 @@ export class EngineHost {
         sigR += dryBypassR;
       }
 
-      // 7b. Master Club Bus Glue Compressor + Analog Tape Warmth
+      // 7b. Master Club Bus Glue Compressor + Transparent Analog Tape Sheen
       if (this.busGlue > 0.01) {
         const gAmt = this.busGlue;
         const det = Math.max(sigL < 0 ? -sigL : sigL, sigR < 0 ? -sigR : sigR);
-        const coeff = det > this.glueEnv ? 0.004 : 0.00028;
+        const coeff = det > this.glueEnv ? 0.0035 : 0.00025;
         this.glueEnv += (det - this.glueEnv) * coeff;
-        const thresh = 0.42 - gAmt * 0.14;
+        const thresh = 0.52 - gAmt * 0.14;
         let compGain = 1;
         if (this.glueEnv > thresh) {
           const over = this.glueEnv / thresh;
-          compGain = Math.pow(over, -0.52 * gAmt);
+          compGain = Math.pow(over, -0.42 * gAmt);
         }
-        const makeup = 1 + gAmt * 0.24;
-        const satDrive = 1 + gAmt * 0.45;
-        sigL = softClip(sigL * compGain * makeup * satDrive) / (1 + gAmt * 0.14);
-        sigR = softClip(sigR * compGain * makeup * satDrive) / (1 + gAmt * 0.14);
+        const makeup = 1 + gAmt * 0.14;
+        const satDrive = 1 + gAmt * 0.18;
+        sigL = softClip(sigL * compGain * makeup * satDrive) / (1 + gAmt * 0.08);
+        sigR = softClip(sigR * compGain * makeup * satDrive) / (1 + gAmt * 0.08);
       }
 
       // 8. Post-RMX Stereo Safety Limiter (-0.3 dBFS ceiling = 0.966)

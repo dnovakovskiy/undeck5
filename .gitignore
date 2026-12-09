@@ -1,6 +1,7 @@
 /target
 **/*.wav
 !docs/**/*.wav
+!apps/web/public/kits/**/*.wav
 /core/ffi/include/*.h
 .DS_Store
 *.swp

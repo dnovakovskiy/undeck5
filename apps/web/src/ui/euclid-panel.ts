@@ -5,10 +5,13 @@
 
 import {
   applyEuclidPatch,
+  copyEuclidSlotForward,
   effectiveTrackHits,
+  ensureEuclidSlots,
   EUCLID_MAX_STEPS,
   EUCLID_PRESETS,
   EUCLID_SHUFFLES,
+  EUCLID_SLOTS,
   euclidPatchesForKind,
   euclidPatchMeta,
   exportEuclidMidi,
@@ -21,9 +24,11 @@ import {
   scaleChordMidiNotes,
   scaleDegreeToMidi,
   SCALES,
+  switchEuclidSlot,
   type EuclidDirection,
   type EuclidLaneMode,
   type EuclidShuffleId,
+  type EuclidSlotId,
   type EuclidState,
   type EuclidTrack,
   type ScaleId,
@@ -34,6 +39,8 @@ export interface EuclidPanelCallbacks {
   onPresetBpm: (bpm: number, presetId?: string) => void;
   onAudition: (payload: Record<string, unknown>) => void;
   onSay: (msg: string) => void;
+  isPlaying?: () => boolean;
+  getVoiceSample?: (voiceIdx: number) => { pcm: Float32Array; name: string } | null;
 }
 
 const DIRECTION_LABELS: Readonly<Record<EuclidDirection, string>> = {
@@ -64,6 +71,7 @@ export class EuclidPanelController {
   private laneMode: EuclidLaneMode = "note";
   private lastAbsStep = -1;
   private draggingLane = false;
+  private pendingSlot: EuclidSlotId | null = null;
 
   private readonly presetEl: HTMLSelectElement;
   private readonly keyEl: HTMLSelectElement;
@@ -109,7 +117,7 @@ export class EuclidPanelController {
   /** Last committed state (JSON) so every edit can hand the previous version to Undo. */
   private committed = "";
 
-  /** Fills in sound fields that sessions saved by older versions do not have. */
+  /** Fills in sound fields and A/B/C/D slots that older saved sessions do not have. */
   private normalize(s: EuclidState): void {
     for (const tr of s.tracks) {
       const sy = tr.synth as Partial<EuclidTrack["synth"]>;
@@ -117,7 +125,11 @@ export class EuclidPanelController {
       if (typeof sy.space !== "number") sy.space = tr.kind === "bass" ? 0.18 : tr.kind === "drum" ? 0.08 : 0.56;
       if (typeof sy.tune !== "number") sy.tune = 0;
       if (typeof sy.drive !== "number") sy.drive = 0.5;
+      if (typeof sy.attack !== "number") sy.attack = 0.5;
+      if (typeof sy.layerMix !== "number") sy.layerMix = 0;
+      if (typeof sy.reverse !== "boolean") sy.reverse = false;
     }
+    ensureEuclidSlots(s);
   }
 
   getState(): EuclidState {
@@ -239,6 +251,48 @@ export class EuclidPanelController {
     if (tr) this.auditionStep(tr, 0);
   }
 
+  get activeSlot(): EuclidSlotId {
+    return this.state.activeSlot ?? "a";
+  }
+
+  /** Switches Euclid slot A/B/C/D (bar-quantized when playing; tap armed slot again for instant cut). */
+  selectSlot(slot: EuclidSlotId, immediate = false): string {
+    if (!EUCLID_SLOTS.includes(slot)) return "";
+    const cur = this.state.activeSlot ?? "a";
+    if (!immediate && this.cb.isPlaying?.() && slot !== cur) {
+      if (this.pendingSlot === slot) {
+        this.pendingSlot = null;
+        switchEuclidSlot(this.state, slot);
+        this.emit("eu-slot");
+        return `Euclid Slot ${slot.toUpperCase()} live`;
+      }
+      this.pendingSlot = slot;
+      this.renderSlots();
+      const msg = `Slot ${slot.toUpperCase()} armed (switches on Beat 1; click again for instant cut)`;
+      this.cb.onSay(msg);
+      return `Slot ${slot.toUpperCase()} armed`;
+    }
+    this.pendingSlot = null;
+    if (slot === cur) {
+      this.renderSlots();
+      return `Euclid Slot ${slot.toUpperCase()}`;
+    }
+    switchEuclidSlot(this.state, slot);
+    this.emit("eu-slot");
+    const msg = `Euclid Slot ${slot.toUpperCase()} active`;
+    this.cb.onSay(msg);
+    return msg;
+  }
+
+  copySlotForward(): string {
+    this.pendingSlot = null;
+    const next = copyEuclidSlotForward(this.state);
+    this.emit("eu-slot-copy");
+    const msg = `Copied groove to Euclid Slot ${next.toUpperCase()}`;
+    this.cb.onSay(msg);
+    return msg;
+  }
+
   /** Returns the track synth settings with optional Key-Lock Kick harmonic tuning applied. */
   private effectiveSynth(tr: EuclidTrack): EuclidTrack["synth"] {
     if (
@@ -312,7 +366,16 @@ export class EuclidPanelController {
   /** Updates polymetric playhead cells on every row and the Euclidean ring dot. */
   setPlayhead(absStep: number): void {
     if (absStep === this.lastAbsStep) return;
+    const prevStep = this.lastAbsStep;
     this.lastAbsStep = absStep;
+    // Bar-quantized Euclid A/B/C/D slot launch on Beat 1
+    if (absStep >= 0 && prevStep >= 0 && this.pendingSlot !== null && absStep % 16 === 0) {
+      const next = this.pendingSlot;
+      this.pendingSlot = null;
+      switchEuclidSlot(this.state, next);
+      this.emit("eu-slot");
+      this.cb.onSay(`Euclid Slot ${next.toUpperCase()} live`);
+    }
     const rows = this.rowsEl.querySelectorAll<HTMLElement>(".eu-row");
     this.state.tracks.forEach((tr, tIdx) => {
       const row = rows[tIdx];
@@ -370,9 +433,21 @@ export class EuclidPanelController {
     this.presetEl.addEventListener("change", () => {
       const preset = EUCLID_PRESETS.find((p) => p.id === this.presetEl.value);
       if (!preset) return;
+      this.pendingSlot = null;
       this.state = preset.create();
+      this.normalize(this.state);
       this.cb.onPresetBpm(preset.bpm, preset.id);
       this.emit();
+    });
+
+    for (const btn of this.root.querySelectorAll<HTMLButtonElement>("[data-eu-slot]")) {
+      btn.addEventListener("click", () => {
+        const s = btn.dataset.euSlot as EuclidSlotId;
+        if (s) this.selectSlot(s);
+      });
+    }
+    this.root.querySelector("#eu-slot-copy")?.addEventListener("click", () => {
+      this.copySlotForward();
     });
 
     this.keyEl.addEventListener("change", () => {
@@ -472,8 +547,119 @@ export class EuclidPanelController {
     this.shuffleEl.value = this.state.shuffleId;
     this.transposeOut.textContent = `${this.state.transpose > 0 ? "+" : ""}${this.state.transpose} st`;
 
+    this.renderSlots();
     this.renderRows();
     this.renderBottom();
+  }
+
+  private renderSlots(): void {
+    const active = this.state.activeSlot ?? "a";
+    for (const btn of this.root.querySelectorAll<HTMLButtonElement>("[data-eu-slot]")) {
+      const s = btn.dataset.euSlot as EuclidSlotId;
+      btn.setAttribute("aria-pressed", String(s === active));
+      btn.dataset.armed = String(s === this.pendingSlot);
+    }
+  }
+
+  private drawDrumWaveform(canvas: HTMLCanvasElement, tr: EuclidTrack): void {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle center line
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+
+    const isSynthOnly =
+      tr.synth.patch === "shaker" || tr.synth.patch === "perc_fm" || tr.synth.patch === "perc_wood";
+    const sample = isSynthOnly ? null : (this.cb.getVoiceSample?.(tr.drumVoiceIdx) ?? null);
+    const rev = Boolean(tr.synth.reverse);
+    const atk = tr.synth.attack ?? 0.5;
+    const dec = tr.synth.decay ?? 0.5;
+    const layer = tr.synth.layerMix ?? 0;
+    const cols = 64;
+    const stepW = w / cols;
+    const mid = h / 2;
+    const maxAmp = h * 0.42;
+
+    const mainColor = rev ? "#c084fc" : "#ff8f3a";
+    ctx.fillStyle = rev ? "rgba(192, 132, 252, 0.25)" : "rgba(255, 143, 58, 0.24)";
+    ctx.strokeStyle = mainColor;
+    ctx.lineWidth = 1.6;
+
+    const envMod = (u: number) => {
+      let g = 1;
+      if (atk > 0.51) g *= 1 + (atk - 0.5) * 1.15 * Math.exp(-u * 14);
+      else if (atk < 0.49) g *= Math.min(1, u / Math.max(0.02, (0.5 - atk) * 0.55));
+      return Math.min(1.25, g);
+    };
+
+    const amps: number[] = [];
+    if (sample && sample.pcm.length > 64) {
+      const pcm = sample.pcm;
+      const usedLen = Math.max(64, Math.min(pcm.length, Math.floor(pcm.length * (0.2 + dec * 0.8))));
+      const bucket = Math.max(1, Math.floor(usedLen / cols));
+      for (let i = 0; i < cols; i++) {
+        const srcIdx = rev ? cols - 1 - i : i;
+        const start = srcIdx * bucket;
+        let peak = 0;
+        for (let j = 0; j < bucket && start + j < usedLen; j += 2) {
+          const a = Math.abs(pcm[start + j] ?? 0);
+          if (a > peak) peak = a;
+        }
+        const u = i / cols;
+        const tail = u > 0.85 ? (1 - u) / 0.15 : 1;
+        amps.push(Math.min(1, peak * envMod(u) * tail));
+      }
+    } else {
+      for (let i = 0; i < cols; i++) {
+        const u = i / cols;
+        const uS = rev ? 1 - u : u;
+        const base =
+          tr.synth.patch === "clap_9x9"
+            ? (uS < 0.16 ? 0.85 : Math.pow(1 - uS, 1.8) * 0.72)
+            : tr.synth.patch === "hat_closed" || tr.synth.patch === "shaker"
+              ? Math.pow(1 - uS, 2.8)
+              : Math.pow(1 - uS, 1.3 + (1 - dec) * 1.4);
+        const ripple = 0.78 + 0.22 * Math.abs(Math.sin(i * 0.85));
+        amps.push(Math.min(1, base * ripple * envMod(u)));
+      }
+    }
+
+    // Draw mirrored waveform silhouette
+    ctx.beginPath();
+    ctx.moveTo(0, mid);
+    for (let i = 0; i < cols; i++) {
+      ctx.lineTo((i + 0.5) * stepW, mid - amps[i]! * maxAmp);
+    }
+    for (let i = cols - 1; i >= 0; i--) {
+      ctx.lineTo((i + 0.5) * stepW, mid + amps[i]! * maxAmp);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cyan Dual-Layer transient / body overlay when Layer > 0
+    if (layer > 0.02) {
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.88)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < cols; i++) {
+        const u = i / cols;
+        const uS = rev ? 1 - u : u;
+        const la = Math.pow(1 - uS, 2.2) * layer * maxAmp * 0.92;
+        const y = mid - Math.sin(i * 1.15) * la;
+        if (i === 0) ctx.moveTo(0, y);
+        else ctx.lineTo((i + 0.5) * stepW, y);
+      }
+      ctx.stroke();
+    }
   }
 
   private renderRows(): void {
@@ -776,6 +962,35 @@ export class EuclidPanelController {
     });
     patchBar.append(prevPatch, patchSel, nextPatch);
 
+    let waveWrap: HTMLElement | null = null;
+    let waveCanvas: HTMLCanvasElement | null = null;
+    const redrawWave = () => {
+      if (waveCanvas && tr.kind === "drum") this.drawDrumWaveform(waveCanvas, tr);
+    };
+
+    if (!isMel) {
+      waveWrap = document.createElement("div");
+      waveWrap.className = "eu-wave-wrap eu-booth-hide";
+      waveCanvas = document.createElement("canvas");
+      waveCanvas.id = "eu-wave-canvas";
+      waveCanvas.className = "eu-wave-canvas";
+      waveCanvas.width = 256;
+      waveCanvas.height = 36;
+      const isSynthOnly =
+      tr.synth.patch === "shaker" || tr.synth.patch === "perc_fm" || tr.synth.patch === "perc_wood";
+    const sample = isSynthOnly ? null : (this.cb.getVoiceSample?.(tr.drumVoiceIdx) ?? null);
+      const tags: string[] = [sample ? "CC0/WAV" : "SYNTH"];
+      if (tr.synth.reverse) tags.push("REV");
+      if ((tr.synth.layerMix ?? 0) > 0.02) tags.push(`+LAYER ${Math.round((tr.synth.layerMix ?? 0) * 100)}%`);
+      const badge = document.createElement("span");
+      badge.className = "eu-wave-tag";
+      badge.id = "eu-wave-tag";
+      badge.textContent = tags.join(" · ");
+      waveWrap.append(waveCanvas, badge);
+      waveWrap.addEventListener("click", () => this.auditionStep(tr, 0));
+      waveWrap.title = "Drum waveform preview (click to audition)";
+    }
+
     const knobGrid = document.createElement("div");
     knobGrid.className = "eu-knob-grid";
     if (isMel) {
@@ -794,11 +1009,34 @@ export class EuclidPanelController {
         mkRange("eu-k-shift", "Shift", tr.shiftMs, -24, 24, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`, (v) => (tr.shiftMs = v), "eu-booth-hide"),
       );
     } else {
+      const atkVal = tr.synth.attack ?? 0.5;
+      const layerVal = tr.synth.layerMix ?? 0;
       knobGrid.append(
         mkRange("eu-k-tune", "Tune", tr.synth.tune, -12, 12, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} st`, (v) => (tr.synth.tune = v)),
-        mkRange("eu-k-dec", "Decay", tr.synth.decay, 0.1, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.decay = v)),
-        mkRange("eu-k-drv", "Punch", tr.synth.drive, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.drive = v)),
-        mkRange("eu-k-echo", "Dub echo", tr.synth.echo, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.echo = v)),
+        mkRange("eu-k-dec", "Decay", tr.synth.decay, 0.1, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => {
+          tr.synth.decay = v;
+          redrawWave();
+        }),
+        mkRange("eu-k-atk", "Attack", atkVal, 0, 1, 0.01, (v) => `${v >= 0.5 ? "+" : ""}${Math.round((v - 0.5) * 200)}%`, (v) => {
+          tr.synth.attack = v;
+          redrawWave();
+        }),
+        mkRange("eu-k-layer", "Layer", layerVal, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => {
+          tr.synth.layerMix = v;
+          const tag = waveWrap?.querySelector("#eu-wave-tag");
+          if (tag) {
+            const isSynthOnly =
+      tr.synth.patch === "shaker" || tr.synth.patch === "perc_fm" || tr.synth.patch === "perc_wood";
+    const sample = isSynthOnly ? null : (this.cb.getVoiceSample?.(tr.drumVoiceIdx) ?? null);
+            const tags: string[] = [sample ? "CC0/WAV" : "SYNTH"];
+            if (tr.synth.reverse) tags.push("REV");
+            if (v > 0.02) tags.push(`+LAYER ${Math.round(v * 100)}%`);
+            tag.textContent = tags.join(" · ");
+          }
+          redrawWave();
+        }),
+        mkRange("eu-k-drv", "Punch", tr.synth.drive, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.drive = v), "eu-booth-hide"),
+        mkRange("eu-k-echo", "Dub echo", tr.synth.echo, 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`, (v) => (tr.synth.echo = v), "eu-booth-hide"),
         mkRange("eu-k-level", "Level", tr.level, 0, 1.2, 0.02, (v) => `${Math.round(v * 100)}%`, (v) => (tr.level = v), "eu-booth-hide"),
         mkRange("eu-k-shift", "Shift", tr.shiftMs, -24, 24, 1, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`, (v) => (tr.shiftMs = v), "eu-booth-hide"),
       );
@@ -817,12 +1055,26 @@ export class EuclidPanelController {
       });
       actionsRow.appendChild(slideBtn);
     } else if (tr.kind === "drum") {
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.id = "eu-drum-rev";
+      revBtn.className = "toggle small eu-rev-btn";
+      revBtn.textContent = "REV";
+      revBtn.title = "Play this drum hit in reverse (great for reverse claps & open hats)";
+      revBtn.setAttribute("aria-pressed", String(Boolean(tr.synth.reverse)));
+      revBtn.addEventListener("click", () => {
+        tr.synth.reverse = !tr.synth.reverse;
+        this.auditionStep(tr, 0);
+        this.emit();
+        this.cb.onSay(`${tr.name} reverse ${tr.synth.reverse ? "ON" : "OFF"}`);
+      });
+
       const rootName = KEY_NAMES[(((this.state.key + this.state.transpose) % 12) + 12) % 12] ?? "F";
       const keyLockBtn = document.createElement("button");
       keyLockBtn.type = "button";
       keyLockBtn.id = "eu-keylock-kick";
       keyLockBtn.className = "toggle small";
-      keyLockBtn.textContent = this.state.keyLockKick ? `Key-lock ${rootName}` : "Key-lock off";
+      keyLockBtn.textContent = this.state.keyLockKick ? `Key ${rootName}` : "Key off";
       keyLockBtn.title = "Tune kick and tom drums automatically to match the active scale key";
       keyLockBtn.setAttribute("aria-pressed", String(Boolean(this.state.keyLockKick)));
       keyLockBtn.addEventListener("click", () => {
@@ -835,7 +1087,7 @@ export class EuclidPanelController {
             : "Key-lock Kick OFF (free drum tuning)",
         );
       });
-      actionsRow.appendChild(keyLockBtn);
+      actionsRow.append(revBtn, keyLockBtn);
     }
     const randSoundBtn = document.createElement("button");
     randSoundBtn.type = "button";
@@ -856,7 +1108,12 @@ export class EuclidPanelController {
     audBtn.addEventListener("click", () => this.auditionStep(tr, 0));
     actionsRow.append(randSoundBtn, audBtn);
 
-    this.synthCardEl.replaceChildren(synthHead, patchBar, knobGrid, actionsRow);
+    if (waveWrap) {
+      this.synthCardEl.replaceChildren(synthHead, patchBar, waveWrap, knobGrid, actionsRow);
+      redrawWave();
+    } else {
+      this.synthCardEl.replaceChildren(synthHead, patchBar, knobGrid, actionsRow);
+    }
 
     // 2. Per-Step Lane Editor
     this.laneTitleEl.textContent = `${tr.name} · ${tr.steps} steps`;

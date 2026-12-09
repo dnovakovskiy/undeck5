@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.5.0: Studio WAV Club Kits & Sample DSP Overhaul, Euclid A/B/C/D Live Slots, Drum REV / Attack / Dual-Layer & Mini-Waveform, Oxygen Pro Mini Transpose + RGB LED Out
+
+- **Studio-Mastered CC0 Club Kits & Sample-Playback DSP Overhaul:**
+  - Replaced all 30 bundled one-shots across **Amsterdam House (CC0)**, **Berlin Warehouse (CC0)**, and **UK Break & Sub (CC0)** with uncompressed **44.1 kHz 16-bit WAV** studio drums (`665 KB` total, zero MP3 priming lag or hi-hat smearing) curated from public-domain / open-licensed modern analog-processed recordings (`uzu-drumkit` LA76-compressed kicks/snares/claps/hats/toms, Michael Fischer analog 8O8 set, and Pearl Master Studio acoustic layering), with per-voice peak/RMS club balance and surgical DC/low-end cleanup.
+  - Added automatic **onset & trailing silence trimming** inside `AudioEngine.decodeSampleBytes()` so both bundled kits and user-imported local WAV/MP3 samples fire sample-accurately on frame 0 (`<0.2 ms`).
+  - Fixed TR Drums sample pitch scaling (`samplePitchRate`) from `±1 octave` to musical per-voice spans (`±4 st` kicks/toms, `±3 st` snares, `±2 st` hats/claps/rims) and smooth quadratic `decay` release shaping so TR presets never warp or truncate real drum samples.
+  - Cleaned up Euclid drum sample headroom (`drive <= 0.38` stays 100% transparent), kept dedicated Euclid synth percussion patches (`shaker`, `perc_fm`, `perc_wood`) on their upgraded synth models, and refined **Master Club Bus Glue** to preserve crisp hi-hat transients.
+- **Euclid `A / B / C / D` Live Performance Slots:** Every Euclid preset now ships with 4 ready-to-jam club variations (**`A` Main Groove**, **`B` Minimal Intro**, **`C` Breakdown / No Kick**, **`D` Peak / Drop**), editable independently with **`Copy`** (`A -> B -> C -> D`) and **bar-quantized Beat-1 switching** while playing (first click arms the slot in amber; second click performs an instant cut).
+- **Drum Sound Depth (`REV`, `Attack`, Dual-Layer `Layer`, Live Mini-Waveform):**
+  - Added a live **Drum Mini-Waveform Canvas** inside Euclid's Sound Designer card rendering the active CC0/NI PCM sample (or synth envelope), flipping visually when **`REV`** is engaged and overlaying the cyan **`Layer`** contour.
+  - Added **`REV` (Reverse)** playback for both CC0/NI samples and synthesized drum envelopes (reverse claps, open hats, and sweeps into Beat 1).
+  - Added **`Attack` Transient Shaper (`-100%` to `+100%`)** to soften hits or add punchy 14 ms transient snap.
+  - Added **Dual-Layer Drum Blending (`Layer` `0–100%`)** mixing CC0/NI samples in parallel with the built-in drum synth body/click (or layering sub-click transients on Pure Synth DSP).
+- **M-Audio Oxygen Pro Mini Pro Polish:**
+  - Added **`Euclid Scenes A/B/C/D + Drops`** RGB Pad mode (Bank A Pads 1–4 launch Slots `A/B/C/D`, Pads 5–8 fire Drop Kick / Mutate / Swap Bass / Full Drop, Bank B mutes all 7 tracks + copies slots forward).
+  - Added **`32 Keys: Transpose Groove`** mode alongside **`Play Synth`** (`Scale-lock`) so pressing any mini-key shifts the entire Euclid groove live (`-12..+12 st` relative to C3).
+  - Added **MIDI Out RGB Pad LED Feedback (`LED Out`)** transmitting pad status colors back to connected Oxygen Pro Mini / USB MIDI output ports.
+- **25-Second Educational Video Intro (`undeck5-intro-30s.mp4` + refreshed `undeck5-demo.gif`):** Crisp 1280×720 30 fps 5-step visual quick-start walkthrough with spotlight callouts and a 124 BPM Amsterdam House audio track rendered from the bundled CC0 kit.
+
 ## v0.4.0: Curated CC0 Club Kits, Sidechain Pump & Glue Bus, Amsterdam House DSP, and Gemini 3.8 + Gemini 4 Live Silent Visual DJ
 
 - **3 Bundled CC0 / Public Domain Club Drum Kits (`236 KB` total, offline PWA precached):** Ships with **Amsterdam House (CC0)**, **Berlin Warehouse (CC0)**, and **UK Break & Sub (CC0)** (30 trimmed, club-EQ'd, peak-normalized MP3 one-shots curated from public-domain hardware drum recordings in `apps/web/public/kits/`), switchable live from **Master Mixer -> Drum kit** alongside **Pure Synth (Rust DSP)** and your own **NI Maschine / local `.wav` samples** (which always take priority over CC0 kits). Single-file offline HTML (`undeck5-offline.html`) remains 100% network-free on pure Rust DSP.
